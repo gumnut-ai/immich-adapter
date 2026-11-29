@@ -14,7 +14,7 @@
     "checkly:deploy": "checkly deploy --config checkly.config.ts --no-schedule-on-deploy --force"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.0",
+    "@playwright/test": "1.65.1",
     "@types/node": "24.13.3",
     "checkly": "8.23.2",
     "typescript": "5.9.3"
