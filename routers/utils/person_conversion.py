@@ -5,63 +5,12 @@ This module provides shared functionality for converting person data from the Gu
 to the Immich API format, including handling of datetime fields and person metadata.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from gumnut.types.person_response import PersonResponse
 
 from routers.immich_models import PersonResponseDto
 from routers.utils.gumnut_id_conversion import safe_uuid_from_person_id
-
-
-def _extract_person_fields(
-    gumnut_person: PersonResponse,
-) -> tuple[str, str, date, bool, bool, datetime, str]:
-    """
-    Helper function to extract common fields from a Gumnut PersonResponse.
-
-    Args:
-        gumnut_person: The Gumnut PersonResponse object
-
-    Returns:
-        Tuple of (person_id, person_name, birth_date, is_favorite, is_hidden, updated_at, thumbnail_path)
-    """
-    person_id = gumnut_person.id
-    person_name = gumnut_person.name or "Unknown Person"
-    birth_date = gumnut_person.birth_date or datetime(
-        1970, 1, 1, tzinfo=UTC
-    )  # Default date if None
-    is_favorite = gumnut_person.is_favorite
-    is_hidden = gumnut_person.is_hidden
-    updated_at = gumnut_person.updated_at
-    # thumbnailPath is a server-side filesystem path in upstream Immich. Neither
-    # the web nor mobile client uses it for image loading — web cache-busts via
-    # updatedAt, and mobile stores it but never references it. A stable placeholder
-    # is safe and avoids leaking internal URLs (CDN or otherwise) in API responses.
-    thumbnail_path = f"/gumnut/people/{person_id}/thumbnail"
-
-    # Ensure updated_at is a datetime object
-    if updated_at is None:
-        updated_at = datetime.now(tz=UTC)
-    elif not isinstance(updated_at, datetime):
-        # If it's not already a datetime (e.g., it's a string), parse it
-        try:
-            if isinstance(updated_at, str):
-                iso_string: str = updated_at.replace("Z", "+00:00")
-                updated_at = datetime.fromisoformat(iso_string)
-            else:
-                updated_at = datetime.now(tz=UTC)
-        except ValueError, AttributeError:
-            updated_at = datetime.now(tz=UTC)
-
-    return (
-        person_id,
-        person_name,
-        birth_date,
-        is_favorite,
-        is_hidden,
-        updated_at,
-        thumbnail_path,
-    )
 
 
 def convert_gumnut_person_to_immich(
@@ -76,15 +25,33 @@ def convert_gumnut_person_to_immich(
     Returns:
         PersonResponseDto object with processed data
     """
-    (
-        person_id,
-        person_name,
-        birth_date,
-        is_favorite,
-        is_hidden,
-        updated_at,
-        thumbnail_path,
-    ) = _extract_person_fields(gumnut_person)
+    person_id = gumnut_person.id
+    person_name = gumnut_person.name or "Unknown Person"
+    birth_date = gumnut_person.birth_date or datetime(
+        1970, 1, 1, tzinfo=UTC
+    )  # Default date if None
+    is_favorite = gumnut_person.is_favorite
+    is_hidden = gumnut_person.is_hidden
+    # thumbnailPath is a server-side filesystem path in upstream Immich. Neither
+    # the web nor mobile client uses it for image loading — web cache-busts via
+    # updatedAt, and mobile stores it but never references it. A stable placeholder
+    # is safe and avoids leaking internal URLs (CDN or otherwise) in API responses.
+    thumbnail_path = f"/gumnut/people/{person_id}/thumbnail"
+
+    # Ensure updated_at is a datetime object
+    updated_at = gumnut_person.updated_at
+    if updated_at is None:
+        updated_at = datetime.now(tz=UTC)
+    elif not isinstance(updated_at, datetime):
+        # If it's not already a datetime (e.g., it's a string), parse it
+        try:
+            if isinstance(updated_at, str):
+                iso_string: str = updated_at.replace("Z", "+00:00")
+                updated_at = datetime.fromisoformat(iso_string)
+            else:
+                updated_at = datetime.now(tz=UTC)
+        except ValueError, AttributeError:
+            updated_at = datetime.now(tz=UTC)
 
     return PersonResponseDto(
         id=safe_uuid_from_person_id(person_id),
