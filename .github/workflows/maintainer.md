@@ -1,7 +1,7 @@
 ---
 description: Propose useful codebase maintenance without routine dependency-update scans.
-# Compile directly with unmodified GH-AW v0.89.21:
-# gh-aw compile maintainer --action-tag v0.89.21 --no-check-update
+# Compile directly with unmodified GH-AW v1.2.2:
+# gh-aw compile maintainer --action-tag v1.2.2 --no-check-update
 
 on:
   permissions:
@@ -104,17 +104,18 @@ engine:
 sandbox:
   agent:
     version: v0.28.25
+    checksums-sha256: de32b27da296dbfe9489080704e9aa6e89c30c7c4314f7e14297a65880622667
     runtime: docker-sudo-iptables
     model-fallback: false
     token-steering: false
     images:
       agent: ghcr.io/github/gh-aw-firewall/agent:0.28.25@sha256:25fbbefb92b690d4e6ef34de8df057c0349e6adf2b7486c0cc56954a8e9a3cd4
-      apiProxy: ghcr.io/github/gh-aw-firewall/api-proxy:0.28.25@sha256:c3c7082e73ba83052c580097e5a9c9c40a11e6f6b6fa0a4710e6859f83a62854
+      api-proxy: ghcr.io/github/gh-aw-firewall/api-proxy:0.28.25@sha256:c3c7082e73ba83052c580097e5a9c9c40a11e6f6b6fa0a4710e6859f83a62854
       squid: ghcr.io/github/gh-aw-firewall/squid:0.28.25@sha256:94cac14372280dbf4a08d021d7b5810a9fd7d73c88802e04a9e05551b1cbcd09
 network:
   allowed: [defaults, github]
 safe-outputs:
-  # Native checkout persists the job token; use the publisher App for Git pushes.
+  # Keep publication checkouts authenticated with the publisher App.
   steps:
   - name: Authenticate publication checkout with the publisher App
     if: contains(needs.agent.outputs.output_types, 'create_pull_request') || contains(needs.agent.outputs.output_types, 'push_to_pull_request_branch')
@@ -169,9 +170,9 @@ safe-outputs:
     target: "*"
   noop:
     report-as-issue: false
-  missing-tool:
+  report-missing-tool:
     create-issue: false
-  missing-data:
+  report-missing-data:
     create-issue: false
   report-incomplete:
     create-issue: false

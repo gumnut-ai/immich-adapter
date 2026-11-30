@@ -1,10 +1,10 @@
 name: Automation workflow checks
 on:
   pull_request:
-    paths: ['.agents/daemons/AGENTS.md', '.agents/daemons/dependency-maintenance/**', '.agents/daemons/librarian/**', '.agents/daemons/codebase-maintainer/**', '.node-version', 'scripts/prepare_maintainer_python.sh', '.github/pr-approval/**', '.github/workflows/pr-approval*', '.github/claude-review/**', '.github/workflows/claude-review.yml', '.github/workflows/automation-checks.yml', '.github/librarian/**', '.github/maintainer/**', '.github/workflows/librarian*', '.github/workflows/maintainer*', '.github/dependency-maintenance/**', '.github/workflows/dependency-maintenance*']
+    paths: ['.agents/daemons/AGENTS.md', '.agents/daemons/dependency-maintenance/**', '.agents/daemons/librarian/**', '.agents/daemons/codebase-maintainer/**', '.node-version', '.github/aw/actions-lock.json', 'scripts/prepare_maintainer_python.sh', '.github/pr-approval/**', '.github/workflows/pr-approval*', '.github/claude-review/**', '.github/workflows/claude-review.yml', '.github/workflows/automation-checks.yml', '.github/librarian/**', '.github/maintainer/**', '.github/workflows/librarian*', '.github/workflows/maintainer*', '.github/dependency-maintenance/**', '.github/workflows/dependency-maintenance*']
   push:
     branches: [main]
-    paths: ['.agents/daemons/AGENTS.md', '.agents/daemons/dependency-maintenance/**', '.agents/daemons/librarian/**', '.agents/daemons/codebase-maintainer/**', '.node-version', 'scripts/prepare_maintainer_python.sh', '.github/pr-approval/**', '.github/workflows/pr-approval*', '.github/claude-review/**', '.github/workflows/claude-review.yml', '.github/workflows/automation-checks.yml', '.github/librarian/**', '.github/maintainer/**', '.github/workflows/librarian*', '.github/workflows/maintainer*', '.github/dependency-maintenance/**', '.github/workflows/dependency-maintenance*']
+    paths: ['.agents/daemons/AGENTS.md', '.agents/daemons/dependency-maintenance/**', '.agents/daemons/librarian/**', '.agents/daemons/codebase-maintainer/**', '.node-version', '.github/aw/actions-lock.json', 'scripts/prepare_maintainer_python.sh', '.github/pr-approval/**', '.github/workflows/pr-approval*', '.github/claude-review/**', '.github/workflows/claude-review.yml', '.github/workflows/automation-checks.yml', '.github/librarian/**', '.github/maintainer/**', '.github/workflows/librarian*', '.github/workflows/maintainer*', '.github/dependency-maintenance/**', '.github/workflows/dependency-maintenance*']
 permissions:
   contents: read
 jobs:
@@ -38,13 +38,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          compiler="${RUNNER_TEMP}/gh-aw-v0.89.21"
+          compiler="${RUNNER_TEMP}/gh-aw-v1.2.2"
           curl --fail --silent --show-error --location \
-            https://github.com/github/gh-aw/releases/download/v0.89.21/linux-amd64 \
+            https://github.com/github/gh-aw/releases/download/v1.2.2/linux-amd64 \
             --output "$compiler"
-          echo "1c74ff5fc28b1891d32b67f4348a9b7f750946b6d4a721e909187a848868016b  $compiler" | sha256sum --check
+          echo "c2378d85466d29cdbdfebd0e513557b5cbec18d34f44e7cc00c2fa323687a153  $compiler" | sha256sum --check
           chmod +x "$compiler"
-          "$compiler" compile librarian --action-tag v0.89.21 --no-check-update
-          "$compiler" compile maintainer --action-tag v0.89.21 --no-check-update
-          "$compiler" compile dependency-maintenance --action-tag v0.89.21 --no-check-update
+          "$compiler" compile librarian --action-tag v1.2.2 --no-check-update
+          "$compiler" compile maintainer --action-tag v1.2.2 --no-check-update
+          "$compiler" compile dependency-maintenance --action-tag v1.2.2 --no-check-update
           git diff --exit-code -- .github/workflows/librarian.lock.yml .github/workflows/maintainer.lock.yml .github/workflows/dependency-maintenance.lock.yml .github/aw/actions-lock.json
