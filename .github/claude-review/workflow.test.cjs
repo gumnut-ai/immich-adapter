@@ -7,30 +7,30 @@ const context = () => ({ repository: 'example/project', event_name: 'pull_reques
   repository: { default_branch: 'main' }, sender: { type: 'User' },
   pull_request: { state: 'open', draft: false, head: { repo: { full_name: 'example/project' } }, base: { ref: 'main', repo: { full_name: 'example/project' } } },
 } });
-test('caller rejects forks, drafts, other bases and disabled dispatch', () => {
+test('caller admits eligible PRs without an activation setting and rejects forks, drafts and other bases', () => {
   const expression = workflow.match(/    if: >-\n([\s\S]*?)    runs-on:/)?.[1];
   assert.ok(expression);
-  const admits = new Function('vars', 'github', `return (${expression});`);
-  assert.equal(admits({}, context()), false);
-  assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, context()), true);
+  const admits = new Function('github', `return (${expression});`);
+  assert.doesNotMatch(workflow, /CLAUDE_PR_REVIEW_ENABLED|enabled:/);
+  assert.equal(admits(context()), true);
   for (const alter of [c => { c.event.pull_request.head.repo.full_name = 'fork/project'; }, c => { c.event.pull_request.draft = true; }, c => { c.event.pull_request.state = 'closed'; }, c => { c.event.pull_request.base.ref = 'other'; }, c => { c.event_name = 'issue_comment'; }]) {
     const c = context(); alter(c);
-    assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, c), false);
+    assert.equal(admits(c), false);
   }
 });
 test('worker admits only default-branch dispatch and the known automation invoker', () => {
   const expression = workflow.split('  review:')[1].match(/    if: >-\n([\s\S]*?)    runs-on:/)?.[1];
   assert.ok(expression);
-  const admits = new Function('vars', 'github', 'format', `return (${expression});`);
+  const admits = new Function('github', 'format', `return (${expression});`);
   const c = context(); c.event_name = 'workflow_dispatch'; c.ref = 'refs/heads/main';
   const format = (template, value) => template.replace('{0}', value);
-  assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, c, format), true);
+  assert.equal(admits(c, format), true);
   c.ref = 'refs/heads/contributor';
-  assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, c, format), false);
+  assert.equal(admits(c, format), false);
   c.ref = 'refs/heads/main'; c.event.sender = { type: 'Bot', login: 'outside[bot]' };
-  assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, c, format), false);
+  assert.equal(admits(c, format), false);
   c.event.sender.login = 'github-actions[bot]';
-  assert.equal(admits({ CLAUDE_PR_REVIEW_ENABLED: 'true' }, c, format), true);
+  assert.equal(admits(c, format), true);
 });
 test('official Action stays direct with App OAuth auth and shared configuration', () => {
   const [dispatch, review] = workflow.split('  review:');

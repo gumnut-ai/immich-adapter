@@ -135,10 +135,9 @@ verification.
    its output directly as the repository Actions secret
    `CLAUDE_CODE_OAUTH_TOKEN`; never paste it into chat, an issue, or a PR. The
    token uses that subscriber's capacity and must be rotated on expiry/revocation.
-2. Merge and review the default-branch workflow before enabling it. Set the
-   repository Actions variable `CLAUDE_PR_REVIEW_ENABLED` to the literal `true`
-   for an explicitly supervised pilot. Missing/false disables jobs; an enabled
-   workflow with a missing token fails before invoking Claude.
+2. Provision the App and secret before merging the workflow. Merging it to the
+   default branch enables review; there is no separate activation setting. A
+   merged workflow with a missing token fails before invoking Claude.
 3. Open a small non-draft PR, then push a correction. Verify independent inline
    feedback at the recorded commit, summary delivery as `claude[bot]`, clean
    versus incomplete reporting, and no duplicate findings on the follow-up. Verify both human manual dispatch and automatic dispatch from an eligible PR event.
@@ -159,10 +158,10 @@ verification.
    runtime limits, not a dollar cap or a guarantee of subscription availability.
    Other Claude Code sessions share capacity. Leave subscription extra usage off
    if you want exhaustion to stop work rather than bill beyond included usage.
-5. Set `CLAUDE_PR_REVIEW_ENABLED=false` to stop future jobs. Separately cancel
-   any active run in GitHub Actions if you need an immediate stop. Rotate/revoke
-   the token if necessary. A successful
-   inference log alone does not prove comments reached the PR: read them back.
+5. Disable the `Claude PR review` workflow in GitHub Actions to stop future
+   jobs. Separately cancel any active run if you need an immediate stop.
+   Rotate/revoke the token if necessary. A successful inference log alone does
+   not prove comments reached the PR: read them back.
 
 There is no API-key fallback and no hosted Claude Code Review charge. Subscriber
 API credits are a separate allowance and are not consumed by this OAuth route.
