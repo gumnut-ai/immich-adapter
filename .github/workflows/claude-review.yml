@@ -46,7 +46,7 @@ jobs:
           ref: ${{ github.sha }} # PR target SHA, never the contributor head.
           persist-credentials: false
       - name: Dispatch trusted reviewer
-        uses: gumnut-ai/automation/actions/claude-dispatch@187e77e153bd935ee55e56082f4aeea4a27aa67d # zizmor: ignore[ref-version-mismatch]
+        uses: gumnut-ai/automation/actions/claude-dispatch@3d6ca908e6c66ba1f99a4ec0148d47e7e98079f8 # reviewed unreleased commit; zizmor: ignore[ref-version-mismatch]
 
   review:
     if: >-
@@ -75,7 +75,7 @@ jobs:
 
       - name: Validate review request and prepare isolated runtime
         id: prepare
-        uses: gumnut-ai/automation/actions/claude-prepare@187e77e153bd935ee55e56082f4aeea4a27aa67d # zizmor: ignore[ref-version-mismatch]
+        uses: gumnut-ai/automation/actions/claude-prepare@3d6ca908e6c66ba1f99a4ec0148d47e7e98079f8 # reviewed unreleased commit; zizmor: ignore[ref-version-mismatch]
 
       - name: Require subscription authentication
         if: steps.prepare.outputs.eligible == 'true'
@@ -114,7 +114,7 @@ jobs:
 
       - name: Report review execution and sanitized usage
         if: always()
-        uses: gumnut-ai/automation/actions/claude-report@187e77e153bd935ee55e56082f4aeea4a27aa67d # zizmor: ignore[ref-version-mismatch]
+        uses: gumnut-ai/automation/actions/claude-report@3d6ca908e6c66ba1f99a4ec0148d47e7e98079f8 # reviewed unreleased commit; zizmor: ignore[ref-version-mismatch]
         with:
           eligible: ${{ steps.prepare.outputs.eligible }}
           check-id: ${{ steps.prepare.outputs.check_id }}
