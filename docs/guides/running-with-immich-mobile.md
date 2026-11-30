@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Mobile"
-last-updated: 2026-11-16
+last-updated: 2026-11-30
 ---
 
 # Running with Immich Mobile
@@ -150,8 +150,9 @@ listener; they do not provide an OAuth traffic-capture workflow.
 * Enable "Preserve Host in Header" so the adapter receives the device-facing host and port
 * Click "Add" to create and start the reverse proxy
 
-Proxyman documents client connections to `http://<dev-machine-ip>:<local-port>`.
-Do not use an HTTPS URL for this listener based on the Remote Port SSL setting.
-To inspect mobile OAuth itself, configure a trusted device-facing HTTPS
-listener with the forwarding behavior described above; the Proxyman steps
-here do not establish that arrangement.
+Proxyman's instructions show the client connecting to
+`http://localhost:<local-port>`; they do not establish phone-to-Mac LAN access.
+Verify that the phone can reach the configured listener before relying on these
+steps. The Remote Port SSL setting applies to the Proxyman-to-adapter
+connection. Use a trusted device-facing HTTPS listener for mobile OAuth as
+described above.
