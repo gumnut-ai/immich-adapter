@@ -1,6 +1,6 @@
 ---
 title: Agent Workflow Design
-last-updated: 2026-10-27
+last-updated: 2026-11-30
 ---
 
 # Agent Workflow Design
@@ -46,7 +46,7 @@ no useful work exists. Preserve verified findings in incomplete reports.
 ## Native maintenance workflows
 
 Dependency maintenance, librarian and maintainer compile directly with unmodified
-GH-AW v0.89.21. Their source frontmatter defines read-only agent tools, native
+GH-AW v1.2.2. Their source frontmatter defines read-only agent tools, native
 budgets, serialized concurrency, default-branch admission, isolated App publication
 and successful agent/detection gating. No maintenance helper patches the compiler,
 runtime or generated YAML. Shared imports contain transport-neutral instructions.

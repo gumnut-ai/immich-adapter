@@ -9,8 +9,11 @@ credits are estimated accounting, not a provider invoice ceiling. Hosted
 workspace access and successful completion still require execution evidence.
 
 `.github/workflows/maintainer.md` is the source for the checked-in
-`maintainer.lock.yml`. Compile it directly with unmodified GH-AW v0.89.21;
+`maintainer.lock.yml`. Compile it directly with unmodified GH-AW v1.2.2;
 no generated YAML corrections, runtime patches or delivery adapters are used.
+The retained AWF v0.28.25 release uses an explicit SHA-256 pin for its official
+checksum manifest through supported `sandbox.agent.checksums-sha256` configuration;
+v1.2.2 does not include a built-in checksum for that older release.
 Shared instructions are embedded from immutable imports. Local daemon policy owns
 scope, investigation, checks, caps, deduplication and human selection.
 
@@ -27,6 +30,13 @@ agent job and native threat detection. The existing installed App permissions
 include Contents, Pull requests, Issues and Workflows write, and Administration
 read; native token minting requests the permissions needed by configured outputs.
 The agent never receives the App key or publisher token.
+
+The native conclusion job declares Actions read plus Contents, Issues and Pull
+requests write. Its failure-summary step falls back to the workflow token
+(`${{ github.token }}`) when App token minting fails. That token is write capable;
+`report-failure-as-issue: false` disables issue creation in the handler, rather
+than reducing the token's permissions. Inference and detection retain read-only
+job permissions and do not receive the publisher App credential.
 
 Native publication creates same-repository PRs and repairs the role's existing
 PRs carrying the `maintainer` label under the shared existing-PR repair policy.
@@ -48,7 +58,7 @@ the daily admission check. Preserve completed check evidence and distinguish
 publication, readiness, review, merge and deployment.
 
 ```bash
-gh-aw compile maintainer --action-tag v0.89.21 --no-check-update
+gh-aw compile maintainer --action-tag v1.2.2 --no-check-update
 node --test .github/maintainer/native-policy.test.cjs
 uv run --no-config --locked --script scripts/lint_docs.py --base origin/main
 git diff --check
