@@ -25,7 +25,6 @@ permissions:
 jobs:
   dispatch:
     if: >-
-      vars.CLAUDE_PR_REVIEW_ENABLED == 'true' &&
       github.event_name == 'pull_request_target' &&
       github.event.pull_request.state == 'open' &&
       !github.event.pull_request.draft &&
@@ -48,12 +47,9 @@ jobs:
           persist-credentials: false
       - name: Dispatch trusted reviewer
         uses: gumnut-ai/automation/actions/claude-dispatch@187e77e153bd935ee55e56082f4aeea4a27aa67d # zizmor: ignore[ref-version-mismatch]
-        with:
-          enabled: ${{ vars.CLAUDE_PR_REVIEW_ENABLED }}
 
   review:
     if: >-
-      vars.CLAUDE_PR_REVIEW_ENABLED == 'true' &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event.sender.type == 'User' ||
@@ -80,8 +76,6 @@ jobs:
       - name: Validate review request and prepare isolated runtime
         id: prepare
         uses: gumnut-ai/automation/actions/claude-prepare@187e77e153bd935ee55e56082f4aeea4a27aa67d # zizmor: ignore[ref-version-mismatch]
-        with:
-          enabled: ${{ vars.CLAUDE_PR_REVIEW_ENABLED }}
 
       - name: Require subscription authentication
         if: steps.prepare.outputs.eligible == 'true'
