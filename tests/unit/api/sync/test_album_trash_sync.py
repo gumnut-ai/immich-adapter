@@ -6,7 +6,6 @@ again. The fake feed below is cursor-aware so tests can resume a stream from
 the acks a client would have stored.
 """
 
-import logging
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import Mock
@@ -15,6 +14,7 @@ from uuid import UUID
 import pytest
 from gumnut.types.album_response import AlbumResponse
 
+from routers.api.constants import GUMNUT_API_MAX_BULK_IDS
 from routers.api.sync.stream import generate_sync_stream
 from routers.immich_models import SyncEntityType, SyncRequestType, SyncStreamDto
 from routers.utils.gumnut_id_conversion import (
@@ -35,7 +35,7 @@ from tests.unit.api.sync.conftest import (
 NOW = datetime(2026, 1, 15, 10, 0, 0, tzinfo=UTC)
 ALBUM_ID = uuid_to_gumnut_album_id(UUID(int=1))
 OTHER_ALBUM_ID = uuid_to_gumnut_album_id(UUID(int=2))
-PAGE_SIZE = 200  # GUMNUT_API_MAX_BULK_IDS, the limit membership reads send
+PAGE_SIZE = GUMNUT_API_MAX_BULK_IDS
 
 ALBUM_TYPES = [SyncRequestType.AlbumsV2, SyncRequestType.AlbumUsersV1]
 ALL_TYPES = [*ALBUM_TYPES, SyncRequestType.AlbumToAssetsV1]
@@ -209,7 +209,6 @@ class TestAlbumTrash:
 
         lines = await library.sync(ALL_TYPES)
 
-        assert "AlbumDeleteV1" not in _types(lines)
         assert _types(lines) == [
             "AlbumV2",
             "AlbumV2",
@@ -254,6 +253,25 @@ class TestAlbumTrash:
             ("AlbumV2", "AlbumV2|u1|"),
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
+
+    @pytest.mark.anyio
+    async def test_a_later_live_read_drops_every_buffered_trash_delete(self):
+        library = FakeLibrary(
+            [
+                _album_event("album_trashed", "t1"),
+                _album_event("album_trashed", "t2"),
+                _album_event("album_updated", "u1"),
+            ],
+            events_page_size=1,
+        )
+        reads = iter([[], [], [_album()]])
+        library.client.albums.list.side_effect = lambda **kwargs: (
+            create_mock_entity_page(next(reads))
+        )
+
+        lines = await library.sync([SyncRequestType.AlbumsV2])
+
+        assert _types(lines) == ["AlbumV2", "SyncCompleteV1"]
 
     @pytest.mark.anyio
     async def test_restore_then_trash_deletes_the_album(self):
@@ -459,14 +477,15 @@ class TestAlbumRestore:
 
         lines = await library.sync(ALL_TYPES)
 
-        assert "AlbumV2" not in _types(lines)
-        assert "AlbumToAssetV1" not in _types(lines)
+        assert _types(lines) == ["SyncAckV1", "SyncCompleteV1"]
         assert library.membership_reads() == []
 
     @pytest.mark.anyio
-    async def test_missing_album_listing_sends_no_memberships(
+    async def test_failed_membership_listing_leaves_the_restore_for_retry(
         self, sdk_not_found_error: Exception
     ):
+        """A 404 mid-walk (a page's starting row was removed) must not ack the
+        restore, or the album's remaining memberships are never sent."""
         library = FakeLibrary(
             [_album_event("album_restored", "r1")], live_albums=[_album()]
         )
@@ -474,14 +493,12 @@ class TestAlbumRestore:
 
         lines = await library.sync([SyncRequestType.AlbumToAssetsV1])
 
-        assert _types(lines) == ["SyncAckV1", "SyncCompleteV1"]
+        assert lines == []
 
 
 class TestMembershipFeedAlbumEvents:
     @pytest.mark.anyio
-    async def test_other_album_events_emit_only_an_ack(
-        self, caplog: pytest.LogCaptureFixture
-    ):
+    async def test_other_album_events_emit_only_an_ack(self):
         library = FakeLibrary(
             [
                 _album_event("album_created", "c1"),
@@ -491,8 +508,7 @@ class TestMembershipFeedAlbumEvents:
             ]
         )
 
-        with caplog.at_level(logging.WARNING):
-            lines = await library.sync([SyncRequestType.AlbumToAssetsV1])
+        lines = await library.sync([SyncRequestType.AlbumToAssetsV1])
 
         assert _lines(lines) == [
             ("SyncAckV1", "AlbumToAssetV1|d1|"),
@@ -500,7 +516,6 @@ class TestMembershipFeedAlbumEvents:
         ]
         library.client.album_assets.list.assert_not_called()
         library.client.albums.list.assert_not_called()
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     @pytest.mark.anyio
     async def test_membership_pass_reads_album_events_from_its_checkpoint(self):

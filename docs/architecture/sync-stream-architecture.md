@@ -49,13 +49,13 @@ skipped count as `repeat_event_skips`.
 
 An entity such a pass could not read is not read or reported again either,
 because the feed holds only committed changes and the row is therefore deleted.
-A membership hidden because its album is in trash breaks that assumption, so a
-restore re-sends memberships without consulting this cache (see
-[Album Trash and Restore](#album-trash-and-restore)).
 Two types are exceptions. A stack absent from the read counts as deleted only
 once the guard in [Stacks](#stacks-stacksv1) has explained or confirmed the
 absence. Metadata is re-read: its read also misses an asset that is trashed or
-outside the session library, which can change mid-pass.
+outside the session library, which can change mid-pass. A membership hidden by
+an album in trash is also absent without being deleted; an album restore
+re-sends it regardless (see
+[Album Trash and Restore](#album-trash-and-restore)).
 
 A skipped event carries no ack. So the client's checkpoint still moves past a
 run of repeats, the pass emits a `SyncAckV1` line — a no-op the client echoes
@@ -223,9 +223,15 @@ with no membership events, so the adapter must send everything again:
   move the checkpoint like skipped repeats.
 
 A restored album's memberships are emitted only when a fresh album read finds
-it live and this stream's album pass did not last read it as not live. A
-membership row for an album the client lacks fails the client's foreign key.
-A missing album has no memberships.
+it live and this stream's album pass did not last read it as not live. The
+album-user pass skips such an album too. A membership or owner row for an
+album the client lacks fails the client's foreign key.
+
+This relies on the Gumnut API hiding a trashed album's memberships from
+membership reads: a membership read while its album is in trash would
+otherwise name an album the client no longer has. Membership reads also hide
+assets in trash, so a restore does not re-send those memberships, as a first
+sync does not.
 
 The client acks only the last line of each run it applies, at most 5000 lines
 at a time. So every membership row of a restore except the last acks the event

@@ -4,7 +4,7 @@ import logging
 from itertools import batched
 from uuid import UUID
 
-from gumnut import AsyncGumnut, NotFoundError
+from gumnut import AsyncGumnut
 from gumnut.types.album_asset_response import AlbumAssetResponse
 from gumnut.types.album_response import AlbumResponse
 from gumnut.types.asset_response import AssetResponse
@@ -265,6 +265,23 @@ async def fetch_suppressed_face_ids(
     return {face.id for face in faces if face.asset_id not in exposable_asset_ids}
 
 
+async def list_album_memberships(
+    gumnut_client: AsyncGumnut, album_id: str
+) -> list[AlbumAssetResponse]:
+    """Read every current membership row of one album, following all pages.
+
+    A failure propagates and leaves the event for retry, including a 404 when
+    a page's starting row disappears mid-walk: returning what was read would
+    drop the rest.
+    """
+    return [
+        row
+        async for row in gumnut_client.album_assets.list(
+            album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
+        )
+    ]
+
+
 async def fetch_current_album_memberships(
     gumnut_client: AsyncGumnut, pairs: set[tuple[str, str]]
 ) -> dict[tuple[str, str], AlbumAssetResponse]:
@@ -295,9 +312,7 @@ async def fetch_current_album_memberships(
         wanted = by_album[album_id]
         return [
             row
-            async for row in gumnut_client.album_assets.list(
-                album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
-            )
+            for row in await list_album_memberships(gumnut_client, album_id)
             if row.asset_id in wanted
         ]
 
@@ -317,22 +332,3 @@ async def fetch_current_album_memberships(
 
     rows = await gather_with_concurrency(reads, cancel_on_error=True)
     return {(row.album_id, row.asset_id): row for found in rows for row in found}
-
-
-async def list_album_memberships(
-    gumnut_client: AsyncGumnut, album_id: str
-) -> list[AlbumAssetResponse]:
-    """Read every current membership row of one album, following all pages.
-
-    A missing album has no members, so a 404 returns none; any other failure
-    propagates and leaves the event for retry.
-    """
-    try:
-        return [
-            row
-            async for row in gumnut_client.album_assets.list(
-                album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
-            )
-        ]
-    except NotFoundError:
-        return []
