@@ -32,6 +32,7 @@ from routers.api.sync.entity_fetch import (
     fetch_suppressed_face_ids,
 )
 from routers.api.sync.events import (
+    DELETE_EVENT_ENTITY_TYPES,
     convert_entity_to_sync_event,
     make_delete_sync_event,
     make_sync_event,
@@ -106,18 +107,6 @@ class StackRowReadIncomplete(Exception):
     make; never stranding a member is the priority.
     """
 
-
-# Delete event types that are converted to Immich delete sync models
-_DELETE_EVENT_TYPES = frozenset(
-    {
-        "asset_deleted",
-        "album_deleted",
-        "person_deleted",
-        "face_deleted",
-        "album_asset_removed",
-        "stack_deleted",
-    }
-)
 
 # Event types that are intentionally skipped (not converted to sync events).
 # Empty for now — kept as a frozenset to preserve the lookup contract in
@@ -406,7 +395,7 @@ async def _stream_entity_type(
         upsert_ids = [
             event.entity_id
             for event in events
-            if event.event_type not in _DELETE_EVENT_TYPES
+            if event.event_type not in DELETE_EVENT_ENTITY_TYPES
             and event.event_type not in _SKIPPED_EVENT_TYPES
             and event.entity_id not in emitted_ids
             and event.entity_id not in absent_ids
@@ -512,7 +501,7 @@ async def _stream_entity_type(
                 )
                 continue
 
-            if event.event_type in _DELETE_EVENT_TYPES:
+            if event.event_type in DELETE_EVENT_ENTITY_TYPES:
                 # Delete event — convert and either buffer or yield.
                 # Skip entirely for derived upsert-only passes: the delete is
                 # emitted by the entity type that owns these events (e.g. the
