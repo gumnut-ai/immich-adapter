@@ -47,7 +47,7 @@ from routers.utils.gumnut_id_conversion import (
 logger = logging.getLogger(__name__)
 
 # Expected entity_type for each delete event_type
-_DELETE_EVENT_ENTITY_TYPES: dict[str, str] = {
+DELETE_EVENT_ENTITY_TYPES: dict[str, str] = {
     "asset_deleted": "asset",
     "album_deleted": "album",
     "person_deleted": "person",
@@ -162,7 +162,7 @@ def make_delete_sync_event(
         Tuple of (json_line, sync_entity_type) or None if event should be skipped
     """
     # Validate entity_type matches the delete event_type
-    expected_entity_type = _DELETE_EVENT_ENTITY_TYPES.get(event.event_type)
+    expected_entity_type = DELETE_EVENT_ENTITY_TYPES.get(event.event_type)
     if expected_entity_type and event.entity_type != expected_entity_type:
         logger.warning(
             "Delete event entity_type mismatch, skipping",
