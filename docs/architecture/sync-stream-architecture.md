@@ -1,6 +1,6 @@
 ---
 title: "Sync Stream Architecture"
-last-updated: 2026-11-13
+last-updated: 2026-12-01
 ---
 
 # Sync Stream Architecture
@@ -34,6 +34,10 @@ reads the entity's current state from the Gumnut API. Any event type the adapter
 does not know as a delete is an upsert, so an unfamiliar type is a re-read. That
 is how `asset_moved_out` and `asset_moved_in` are handled.
 
+A delete whose entity can come back, `album_trashed` today, re-reads the entity
+first and upserts it when it is live again; see
+[Album Trash and Restore](#album-trash-and-restore).
+
 ## Repeated Events for One Entity
 
 A first sync has no checkpoint, so it replays the library's whole event history,
@@ -45,6 +49,9 @@ skipped count as `repeat_event_skips`.
 
 An entity such a pass could not read is not read or reported again either,
 because the feed holds only committed changes and the row is therefore deleted.
+A membership hidden because its album is in trash breaks that assumption, so a
+restore re-sends memberships without consulting this cache (see
+[Album Trash and Restore](#album-trash-and-restore)).
 Two types are exceptions. A stack absent from the read counts as deleted only
 once the guard in [Stacks](#stacks-stacksv1) has explained or confirmed the
 absence. Metadata is re-read: its read also misses an asset that is trashed or
@@ -194,6 +201,40 @@ event emits `AlbumDeleteV1`, and the client's `remoteAlbumUserEntity.albumId` FK
 cascades on album deletion — re-emitting the delete from the album-user pass
 would duplicate `AlbumDeleteV1`. No `AlbumUserDeleteV1` is emitted (Gumnut has
 no unshare operation).
+
+## Album Trash and Restore
+
+`album_trashed` emits `AlbumDeleteV1`, and the client removes the album's
+memberships and owner link with it. Restoring records only `album_restored`,
+with no membership events, so the adapter must send everything again:
+
+- **Album and owner link.** The album passes treat `album_restored` like any
+  upsert: they re-read the album and emit `AlbumV2` and `AlbumUserV1`.
+- **Trash then restore in one sync.** The trash's delete would be buffered for
+  phase 2 and follow the restore's upsert. So the album pass re-reads the album
+  for `album_trashed` and upserts it if it is live again, and an upsert later
+  in the pass drops a delete buffered from an earlier read of the same album.
+- **Memberships.** The `AlbumToAssetsV1` pass reads `album` events as well as
+  `album_asset` events, from its own checkpoint. One feed keeps a restore in
+  order with membership changes around it, and the restore reaches this pass
+  even when the album pass delivered the album in an earlier sync. On
+  `album_restored` the pass reads the album's current memberships and emits
+  those not already emitted in the pass. Other album events emit nothing and
+  move the checkpoint like skipped repeats.
+
+A restored album's memberships are emitted only when a fresh album read finds
+it live and this stream's album pass did not last read it as not live. A
+membership row for an album the client lacks fails the client's foreign key.
+A missing album has no memberships.
+
+The client acks only the last line of each run it applies, at most 5000 lines
+at a time. So every membership row of a restore except the last acks the event
+before the restore, and only the last acks the restore. An interrupted stream
+therefore reads the restore again and re-sends the whole album, which is
+harmless because the client inserts memberships idempotently. With no earlier
+position the held rows carry an empty cursor, which the ack endpoint does not
+store. A resume cursor inside the album was rejected: a rolled-back adapter
+would pass it to the events API as a malformed cursor.
 
 ## Stacks (StacksV1)
 

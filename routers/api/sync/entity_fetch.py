@@ -4,7 +4,7 @@ import logging
 from itertools import batched
 from uuid import UUID
 
-from gumnut import AsyncGumnut
+from gumnut import AsyncGumnut, NotFoundError
 from gumnut.types.album_asset_response import AlbumAssetResponse
 from gumnut.types.album_response import AlbumResponse
 from gumnut.types.asset_response import AssetResponse
@@ -317,3 +317,22 @@ async def fetch_current_album_memberships(
 
     rows = await gather_with_concurrency(reads, cancel_on_error=True)
     return {(row.album_id, row.asset_id): row for found in rows for row in found}
+
+
+async def list_album_memberships(
+    gumnut_client: AsyncGumnut, album_id: str
+) -> list[AlbumAssetResponse]:
+    """Read every current membership row of one album, following all pages.
+
+    A missing album has no members, so a 404 returns none; any other failure
+    propagates and leaves the event for retry.
+    """
+    try:
+        return [
+            row
+            async for row in gumnut_client.album_assets.list(
+                album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
+            )
+        ]
+    except NotFoundError:
+        return []
