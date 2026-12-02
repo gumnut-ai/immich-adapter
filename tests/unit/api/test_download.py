@@ -406,7 +406,7 @@ async def test_album_info_validates_album_then_pages_its_assets() -> None:
     album_id = uuid4()
     asset = _download_asset(uuid4())
     client = Mock()
-    client.albums.retrieve = AsyncMock(return_value=Mock())
+    client.albums.retrieve = AsyncMock(return_value=Mock(trashed_at=None))
     client.assets.list = Mock(return_value=MockSyncCursorPage([asset]))
 
     result = [
@@ -419,6 +419,22 @@ async def test_album_info_validates_album_then_pages_its_assets() -> None:
     assert client.assets.list.call_args.kwargs["album_id"] == (
         uuid_to_gumnut_album_id(album_id)
     )
+
+
+@pytest.mark.anyio
+async def test_album_info_treats_trashed_album_as_not_found() -> None:
+    client = Mock()
+    client.albums.retrieve = AsyncMock(return_value=Mock(trashed_at=datetime.now()))
+    client.assets.list = Mock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        _ = [
+            item
+            async for item in _assets_for_info(DownloadInfoDto(albumId=uuid4()), client)
+        ]
+
+    assert exc_info.value.status_code == 404
+    client.assets.list.assert_not_called()
 
 
 @pytest.mark.anyio

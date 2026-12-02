@@ -486,6 +486,25 @@ class TestGetAlbumInfo:
                 sample_uuid, client=mock_client, current_user=mock_current_user
             )
 
+    @pytest.mark.anyio
+    async def test_get_album_info_trashed_album_not_found(
+        self, sample_gumnut_album, sample_uuid, mock_current_user
+    ):
+        """An album in the Gumnut trash 404s; Immich has no album trash."""
+        sample_gumnut_album.trashed_at = datetime.now(UTC)
+        mock_client = Mock()
+        mock_client.albums.retrieve = AsyncMock(return_value=sample_gumnut_album)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_album_info(
+                sample_uuid, client=mock_client, current_user=mock_current_user
+            )
+
+        assert exc_info.value.status_code == 404
+        mock_client.albums.retrieve.assert_awaited_once_with(
+            uuid_to_gumnut_album_id(sample_uuid)
+        )
+
 
 class TestCreateAlbum:
     """Test the create_album endpoint."""
@@ -1418,6 +1437,46 @@ class TestUpdateAlbum:
                 current_user=mock_current_user,
             )
 
+    @pytest.mark.anyio
+    async def test_update_album_without_changes_returns_live_album(
+        self, sample_gumnut_album, sample_uuid, mock_current_user
+    ):
+        """An update with no fields reads the album instead of writing it."""
+        mock_client = Mock()
+        mock_client.albums.retrieve = AsyncMock(return_value=sample_gumnut_album)
+        mock_client.albums.update = AsyncMock()
+
+        result = await update_album(
+            sample_uuid,
+            UpdateAlbumDto(),
+            client=mock_client,
+            current_user=mock_current_user,
+        )
+
+        assert result.albumName == "Test Album"
+        mock_client.albums.update.assert_not_awaited()
+
+    @pytest.mark.anyio
+    async def test_update_album_without_changes_trashed_album_not_found(
+        self, sample_gumnut_album, sample_uuid, mock_current_user
+    ):
+        """A no-field update of an album in the Gumnut trash 404s."""
+        sample_gumnut_album.trashed_at = datetime.now(UTC)
+        mock_client = Mock()
+        mock_client.albums.retrieve = AsyncMock(return_value=sample_gumnut_album)
+        mock_client.albums.update = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await update_album(
+                sample_uuid,
+                UpdateAlbumDto(),
+                client=mock_client,
+                current_user=mock_current_user,
+            )
+
+        assert exc_info.value.status_code == 404
+        mock_client.albums.update.assert_not_awaited()
+
 
 class TestRemoveAssetFromAlbum:
     """Test the remove_asset_from_album endpoint."""
@@ -1601,21 +1660,27 @@ class TestDeleteAlbum:
     """Test the delete_album endpoint."""
 
     @pytest.mark.anyio
-    async def test_delete_album_success(self, mock_gumnut_client, sample_uuid):
-        """Test successful album deletion."""
-        mock_gumnut_client.albums.delete = AsyncMock(return_value=None)
+    async def test_delete_album_moves_album_to_trash(
+        self, mock_gumnut_client, sample_uuid
+    ):
+        """Immich's album delete trashes the album rather than deleting it."""
+        mock_gumnut_client.albums.trash = AsyncMock(return_value=None)
+        mock_gumnut_client.albums.delete = AsyncMock()
 
         result = await delete_album(sample_uuid, client=mock_gumnut_client)
 
         assert result.status_code == 204
-        mock_gumnut_client.albums.delete.assert_called_once()
+        mock_gumnut_client.albums.trash.assert_awaited_once_with(
+            uuid_to_gumnut_album_id(sample_uuid)
+        )
+        mock_gumnut_client.albums.delete.assert_not_awaited()
 
     @pytest.mark.anyio
     async def test_delete_album_not_found_propagates(
         self, mock_gumnut_client, sample_uuid
     ):
         """A NotFoundError from the SDK bubbles up to the global handler."""
-        mock_gumnut_client.albums.delete = AsyncMock(
+        mock_gumnut_client.albums.trash = AsyncMock(
             side_effect=make_sdk_status_error(404, "Not found", cls=NotFoundError)
         )
 
@@ -1976,6 +2041,22 @@ class TestGetAlbumMapMarkers:
         with pytest.raises(NotFoundError):
             await get_album_map_markers(sample_uuid, client=mock_client)
 
+        mock_client.assets.list.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_trashed_album_raises_not_found_before_listing(
+        self, sample_uuid, sample_gumnut_album
+    ):
+        """An album in the Gumnut trash 404s; markers are never listed."""
+        sample_gumnut_album.trashed_at = datetime.now(UTC)
+        mock_client = Mock()
+        mock_client.albums.retrieve = AsyncMock(return_value=sample_gumnut_album)
+        mock_client.assets.list = Mock()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_album_map_markers(sample_uuid, client=mock_client)
+
+        assert exc_info.value.status_code == 404
         mock_client.assets.list.assert_not_called()
 
     def test_route_registered(self):

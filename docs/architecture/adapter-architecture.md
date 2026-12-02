@@ -1,6 +1,6 @@
 ---
 title: "Immich Adapter Architecture"
-last-updated: 2026-11-15
+last-updated: 2026-12-02
 ---
 
 # Immich Adapter Architecture
@@ -404,6 +404,11 @@ The adapter translates Immich soft-delete, restore, empty-trash, and permanent-d
 - Returned counts can be approximate because backend bulk acknowledgements do not report per-row transitions.
 - Timeline/statistics requests select trashed state explicitly.
 - Sync sends trash state in `deletedAt`; Socket.IO distinguishes trash, restore, and permanent delete.
+- `DELETE /api/albums/{id}` moves the album to the Gumnut trash, so other
+  Gumnut clients can restore it. Immich has no album trash: sync reports a
+  trashed album as deleted, and the by-ID album open, update, map-marker and
+  download routes return `404` for it. While the album is in trash its name
+  stays reserved, so creating an album with that name returns `409`.
 
 `TRASH_RETENTION_DAYS` is a shared deployment contract surfaced to Immich clients. The adapter cannot discover the backend retention dynamically, so deployments must configure the same value on both sides.
 
