@@ -408,7 +408,8 @@ The adapter translates Immich soft-delete, restore, empty-trash, and permanent-d
   Gumnut clients can restore it. Immich has no album trash: sync reports a
   trashed album as deleted, and the by-ID album open, update, map-marker and
   download routes return `404` for it. While the album is in trash its name
-  stays reserved, so creating an album with that name returns `409`.
+  stays reserved: creating or renaming an album to that name returns `409`,
+  and Immich clients cannot restore or permanently delete the album.
 
 `TRASH_RETENTION_DAYS` is a shared deployment contract surfaced to Immich clients. The adapter cannot discover the backend retention dynamically, so deployments must configure the same value on both sides.
 
