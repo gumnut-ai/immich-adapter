@@ -153,6 +153,7 @@ def sample_gumnut_album():
     album.album_cover_asset_id = None
     album.start_date = None
     album.end_date = None
+    album.trashed_at = None
     return album
 
 

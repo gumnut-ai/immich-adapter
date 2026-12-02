@@ -24,6 +24,7 @@ from routers.immich_models import (
     UserResponseDto,
 )
 from routers.utils.album_conversion import convert_gumnut_album_to_immich
+from routers.utils.album_reads import retrieve_live_album
 from routers.utils.bulk import (
     BulkChunkError,
     chunked_per_item_bulk,
@@ -124,8 +125,7 @@ async def get_album_info(
 
     gumnut_album_id = uuid_to_gumnut_album_id(id)
 
-    # SDK raises NotFoundError on missing album → handled by global handler.
-    gumnut_album = await client.albums.retrieve(gumnut_album_id)
+    gumnut_album = await retrieve_live_album(client, gumnut_album_id)
 
     return convert_gumnut_album_to_immich(
         gumnut_album,
@@ -149,16 +149,15 @@ async def get_album_map_markers(
     helper with the album filter AND-combined with the world bbox.
 
     `key` / `slug` are accepted for client compatibility (shared-link tokens)
-    but dropped — this adapter doesn't support shared links. A missing album
-    404s: `albums.retrieve` raises `NotFoundError`, mapped to 404 by the global
-    handler (matching Immich, and consistent with `get_album_info`).
+    but dropped — this adapter doesn't support shared links. A missing or
+    trashed album 404s, consistent with `get_album_info`.
     """
     _ = key, slug  # accepted for client compat, dropped
 
     gumnut_album_id = uuid_to_gumnut_album_id(id)
 
     # Retrieve first so a missing album 404s instead of returning an empty list.
-    await client.albums.retrieve(gumnut_album_id)
+    await retrieve_live_album(client, gumnut_album_id)
 
     return await collect_geotagged_markers(client, album_id=gumnut_album_id)
 
@@ -349,11 +348,11 @@ async def update_album(
         )
 
     if update_params:
-        # SDK raises NotFoundError on missing album → handled by global handler.
+        # The Gumnut API 404s an update to a missing or trashed album.
         updated_album = await client.albums.update(gumnut_album_id, **update_params)
     else:
         # No-op update still needs to validate existence.
-        updated_album = await client.albums.retrieve(gumnut_album_id)
+        updated_album = await retrieve_live_album(client, gumnut_album_id)
 
     return convert_gumnut_album_to_immich(updated_album, current_user, asset_count=0)
 
@@ -371,8 +370,9 @@ async def remove_asset_from_album(
 
     gumnut_album_id = uuid_to_gumnut_album_id(id)
 
-    # Upstream silently skips missing assets and returns an empty
-    # acknowledgment body on success.
+    # Upstream splits the request into `removed_assets` and
+    # `not_in_album_assets`. Both report success here; only chunk errors fail
+    # an asset.
     errors_by_uuid: dict[UUID, BulkIdErrorReason] = {}
     async for outcome in chunked_per_item_bulk(
         request.ids,
@@ -407,11 +407,15 @@ async def delete_album(
     client: AsyncGumnut = Depends(get_authenticated_gumnut_client),
 ) -> Response:
     """
-    Delete an album using the Gumnut SDK.
+    Move an album to the Gumnut trash.
+
+    Immich has no album trash, so its clients treat this as a delete, but the
+    album stays restorable from other Gumnut clients for the trash retention
+    period. Trashing an album already in trash succeeds. A missing album
+    raises the SDK's `NotFoundError`, mapped to 404 by the global handler.
     """
 
-    # SDK raises NotFoundError on missing album → handled by global handler.
-    await client.albums.delete(uuid_to_gumnut_album_id(id))
+    await client.albums.trash(uuid_to_gumnut_album_id(id))
     return Response(status_code=204)
 
 

@@ -38,6 +38,7 @@ from routers.immich_models import (
     DownloadInfoDto,
     DownloadResponseDto,
 )
+from routers.utils.album_reads import retrieve_live_album
 from routers.utils.asset_conversion import is_asset_edited, resolve_file_modified_at
 from routers.utils.asset_version_chain import InvalidVersionChainError, select_root
 from routers.utils.cdn_client import iter_cdn_response_bytes, open_cdn_response
@@ -306,9 +307,9 @@ async def _assets_for_info(
         return
     elif request.albumId is not None:
         album_id = uuid_to_gumnut_album_id(request.albumId)
-        # Preserve Immich's not-found behavior for an invalid/inaccessible album
-        # instead of silently returning an empty successful download.
-        await client.albums.retrieve(album_id)
+        # Preserve Immich's not-found behavior for an invalid/inaccessible or
+        # trashed album instead of silently returning an empty successful download.
+        await retrieve_live_album(client, album_id)
         assets = client.assets.list(
             album_id=album_id,
             include=_DOWNLOAD_INFO_INCLUDE,
