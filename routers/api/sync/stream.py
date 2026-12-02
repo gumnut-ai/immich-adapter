@@ -10,7 +10,7 @@ import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from gumnut import AsyncGumnut, NotFoundError
@@ -310,6 +310,16 @@ async def _require_missing_stacks_deleted(
             f"no delete event in the sync window "
             f"(sample: {sorted(unexplained)[:10]})"
         )
+
+
+def _album_withheld(row: AlbumAssetResponse, stats: SyncStreamStats) -> bool:
+    """Whether this stream's album pass withheld the row's album.
+
+    A membership row for an album the client lacks fails the client's foreign
+    key. The restore that makes the album live again is outside this sync, so
+    the next sync re-sends the album's memberships.
+    """
+    return row.album_id in stats.withheld_album_ids
 
 
 def _membership_line(
@@ -629,7 +639,7 @@ async def _stream_entity_type(
                     continue
                 pair = removed_album_asset_pair(event)
                 membership = current_memberships.get(pair) if pair is not None else None
-                if membership is not None:
+                if membership is not None and not _album_withheld(membership, stats):
                     # Re-added since: upsert the current row instead.
                     if skip_repeats:
                         emitted_ids.add(membership.id)
@@ -762,6 +772,12 @@ async def _stream_entity_type(
                                 "cursor": event.cursor,
                             },
                         )
+                    stats.entity_not_found_skips[gumnut_entity_type] += 1
+                    continue
+
+                if membership_pass and _album_withheld(
+                    cast(AlbumAssetResponse, entity), stats
+                ):
                     stats.entity_not_found_skips[gumnut_entity_type] += 1
                     continue
 

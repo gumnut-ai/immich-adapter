@@ -51,7 +51,7 @@ DELETE_EVENT_ENTITY_TYPES: dict[str, str] = {
     "asset_deleted": "asset",
     "album_deleted": "album",
     # Trash is reversible, so the album pass re-reads the album first; see
-    # REREAD_DELETE_EVENT_TYPES in stream.py.
+    # _REREAD_DELETE_EVENT_TYPES in stream.py.
     "album_trashed": "album",
     "person_deleted": "person",
     "face_deleted": "face",

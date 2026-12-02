@@ -481,6 +481,34 @@ class TestAlbumRestore:
         assert library.membership_reads() == []
 
     @pytest.mark.anyio
+    async def test_memberships_of_a_withheld_album_are_not_sent(self):
+        """The album pass read the album in trash; it is restored before the
+        membership pass reads its rows. The restore is outside this sync, so
+        the next sync re-sends the memberships."""
+        row = _membership(1)
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c1"),
+                _added(row, "a1"),
+                _removed(row, "x1"),
+                _album_event("album_trashed", "t1"),
+            ],
+            members=[row],
+        )
+        calls: list[int] = []
+
+        def read(**kwargs: Any):
+            calls.append(1)
+            return create_mock_entity_page([] if len(calls) == 1 else [_album()])
+
+        library.client.albums.list.side_effect = read
+
+        lines = await library.sync(ALL_TYPES)
+
+        assert "AlbumToAssetV1" not in _types(lines)
+        assert "AlbumUserV1" not in _types(lines)
+
+    @pytest.mark.anyio
     async def test_failed_membership_listing_leaves_the_restore_for_retry(
         self, sdk_not_found_error: Exception
     ):

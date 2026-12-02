@@ -224,8 +224,14 @@ with no membership events, so the adapter must send everything again:
 
 A restored album's memberships are emitted only when a fresh album read finds
 it live and this stream's album pass did not last read it as not live. The
-album-user pass skips such an album too. A membership or owner row for an
-album the client lacks fails the client's foreign key.
+album-user and membership passes skip every row of such an album: a row for an
+album the client lacks fails the client's foreign key, and the restore that
+made it live again is in a later sync, which re-sends the memberships.
+
+The membership listing reads current state, not the sync's bound. A membership
+added during the sync for an asset created after the bound can therefore reach
+a client that lacks the asset; that batch fails and the next sync, which
+delivers the asset first, re-sends it.
 
 This relies on the Gumnut API hiding a trashed album's memberships from
 membership reads: a membership read while its album is in trash would
