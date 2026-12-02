@@ -10,10 +10,11 @@ import logging
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from gumnut import AsyncGumnut, NotFoundError
+from gumnut.types.album_asset_response import AlbumAssetResponse
 from gumnut.types.album_response import AlbumResponse
 from gumnut.types.asset_response import AssetResponse
 from gumnut.types.events_response import Data as EventData
@@ -30,6 +31,7 @@ from routers.api.sync.entity_fetch import (
     fetch_current_album_memberships,
     fetch_entities_map,
     fetch_suppressed_face_ids,
+    list_album_memberships,
 )
 from routers.api.sync.events import (
     DELETE_EVENT_ENTITY_TYPES,
@@ -143,6 +145,13 @@ _DERIVED_UPSERT_ONLY_TYPES: frozenset[SyncEntityType] = frozenset(
 _CURRENT_STATE_ENTITY_TYPES: frozenset[str] = frozenset(
     {"person", "metadata", "album_asset", "stack"}
 )
+
+# Delete events whose entity can come back: the pass re-reads the entity and
+# upserts it when it is live again. This and the membership pass's album
+# events are explained in "Album Trash and Restore" in the sync stream
+# architecture doc.
+_REREAD_DELETE_EVENT_TYPES: frozenset[str] = frozenset({"album_trashed"})
+_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album"
 
 # Skipped repeats that may go unacked before a page ends with a SyncAckV1
 # line. A larger value re-reads more after an interrupted sync; a smaller one
@@ -303,6 +312,33 @@ async def _require_missing_stacks_deleted(
         )
 
 
+def _album_withheld(row: AlbumAssetResponse, stats: SyncStreamStats) -> bool:
+    """Whether this stream's album pass withheld the row's album.
+
+    A membership row for an album the client lacks fails the client's foreign
+    key. The restore that makes the album live again is outside this sync, so
+    the next sync re-sends the album's memberships.
+    """
+    return row.album_id in stats.withheld_album_ids
+
+
+def _membership_line(
+    row: AlbumAssetResponse,
+    ack_cursor: str,
+    fk_cursor: str,
+    owner_id: UUID,
+    sync_entity_type: SyncEntityType,
+    stats: SyncStreamStats,
+    checkpoint_map: dict[SyncEntityType, Checkpoint],
+) -> str:
+    """Record and FK-check a membership row, then convert it to a sync line."""
+    stats.streamed_ids["album_asset"].add(row.id)
+    check_fk_references("album_asset", row, stats, checkpoint_map, fk_cursor)
+    return convert_entity_to_sync_event(
+        "album_asset", row, owner_id, ack_cursor, sync_entity_type
+    )
+
+
 def _ack_only_line(sync_entity_type: SyncEntityType, cursor: str) -> str:
     """A SyncAckV1 line: it delivers no row and moves the pass's checkpoint."""
     return make_sync_event(
@@ -353,6 +389,18 @@ async def _stream_entity_type(
     """
     last_cursor = checkpoint.cursor if checkpoint else None
     count = 0
+    # Cursor of the event before the one being processed: an event cursor,
+    # never a page's next_cursor, which carries that read's bound.
+    prev_cursor = last_cursor
+    membership_pass = gumnut_entity_type == "album_asset"
+    feed_entity_types = (
+        _MEMBERSHIP_FEED_ENTITY_TYPES if membership_pass else gumnut_entity_type
+    )
+    # Buffered trash deletes by entity ID, dropped if a later upsert in this
+    # pass finds the entity live again.
+    buffered_trash_deletes: dict[str, list[tuple[str, SyncEntityType]]] = defaultdict(
+        list
+    )
 
     # See _CURRENT_STATE_ENTITY_TYPES. absent_ids are entities a read in this
     # pass did not return. The feed holds only committed changes, so such a
@@ -375,7 +423,7 @@ async def _stream_entity_type(
         # next_cursor rather than the last event's cursor: next_cursor keeps
         # this read's bound, while an event's cursor is a bare position.
         params: dict[str, Any] = {
-            "entity_types": gumnut_entity_type,
+            "entity_types": feed_entity_types,
             "limit": EVENTS_PAGE_SIZE,
         }
         if last_cursor is not None:
@@ -391,11 +439,24 @@ async def _stream_entity_type(
         if not events:
             break
 
-        # Collect entity IDs from upsert events (non-delete, non-skipped)
+        # In the membership pass, album events only drive restores; keep them
+        # out of every album_asset read below.
+        album_events = (
+            [event for event in events if event.entity_type == "album"]
+            if membership_pass
+            else []
+        )
+        own_events = [event for event in events if event not in album_events]
+
+        # Collect entity IDs from upsert events (non-delete, non-skipped), and
+        # from deletes that a live entity reverses.
         upsert_ids = [
             event.entity_id
-            for event in events
-            if event.event_type not in DELETE_EVENT_ENTITY_TYPES
+            for event in own_events
+            if (
+                event.event_type not in DELETE_EVENT_ENTITY_TYPES
+                or event.event_type in _REREAD_DELETE_EVENT_TYPES
+            )
             and event.event_type not in _SKIPPED_EVENT_TYPES
             and event.entity_id not in emitted_ids
             and event.entity_id not in absent_ids
@@ -427,7 +488,7 @@ async def _stream_entity_type(
                 await _require_missing_stacks_deleted(
                     gumnut_client,
                     not_returned - missing_ids,
-                    events,
+                    own_events,
                     events_response.has_more,
                     events_response.next_cursor,
                     bound,
@@ -437,6 +498,9 @@ async def _stream_entity_type(
                 absent_ids.update(not_returned)
         # An asset absent on an earlier page can be back in the library now.
         stats.not_found_ids[gumnut_entity_type].difference_update(entities_map)
+        if sync_entity_type in (SyncEntityType.AlbumV1, SyncEntityType.AlbumV2):
+            stats.withheld_album_ids.update(not_returned)
+            stats.withheld_album_ids.difference_update(entities_map)
 
         # Verify that IDs referenced in event payloads (e.g. face_updated's
         # person_id, album_updated's album_cover_asset_id) still exist in
@@ -447,7 +511,7 @@ async def _stream_entity_type(
         # reaches the client — otherwise the client hits a SQLite FK violation
         # (e.g., asset_face_entity → person) on insert. See the
         # sync-stream-event-ordering design doc, "Fix 5".
-        payload_refs = extract_payload_fk_refs(gumnut_entity_type, events)
+        payload_refs = extract_payload_fk_refs(gumnut_entity_type, own_events)
         for ref_type, ref_ids in payload_refs.items():
             unknown_ids = (
                 ref_ids
@@ -479,16 +543,76 @@ async def _stream_entity_type(
                 gumnut_client,
                 {
                     pair
-                    for event in events
+                    for event in own_events
                     if (pair := removed_album_asset_pair(event)) is not None
                 },
             )
-            if gumnut_entity_type == "album_asset"
+            if membership_pass
             else {}
         )
 
+        # Re-send a restored album's memberships only while it is live and
+        # this stream's album pass did not withhold it.
+        restored_album_ids = [
+            event.entity_id
+            for event in album_events
+            if event.event_type == "album_restored"
+            and event.entity_id not in stats.withheld_album_ids
+        ]
+        live_restored_albums: set[str] = set()
+        if restored_album_ids:
+            live_albums, _ = await fetch_entities_map(
+                gumnut_client, "album", restored_album_ids
+            )
+            live_restored_albums = set(live_albums)
+
         # Process events in order
         for event in events:
+            hold_cursor, prev_cursor = prev_cursor, event.cursor
+
+            if event in album_events:
+                if (
+                    event.event_type == "album_restored"
+                    and event.entity_id in live_restored_albums
+                ):
+                    rows = [
+                        row
+                        for row in await list_album_memberships(
+                            gumnut_client, event.entity_id
+                        )
+                        if row.id not in emitted_ids
+                    ]
+                    for index, row in enumerate(rows):
+                        # Only the last row acks the restore; the others hold
+                        # the position before it.
+                        ack_cursor = (
+                            event.cursor if index == len(rows) - 1 else hold_cursor
+                        )
+                        emitted_ids.add(row.id)
+                        yield (
+                            _membership_line(
+                                row,
+                                ack_cursor or "",
+                                event.cursor,
+                                owner_id,
+                                sync_entity_type,
+                                stats,
+                                checkpoint_map,
+                            ),
+                            1,
+                        )
+                        count += 1
+                    if rows:
+                        stats.restored_album_memberships += len(rows)
+                        unacked_cursor = None
+                        skipped_repeats = 0
+                        continue
+                # Nothing to deliver: move the checkpoint past it like a
+                # skipped repeat.
+                unacked_cursor = event.cursor
+                skipped_repeats += 1
+                continue
+
             if event.event_type in _SKIPPED_EVENT_TYPES:
                 # Intentionally skipped event type — advance cursor only
                 logger.debug(
@@ -501,7 +625,11 @@ async def _stream_entity_type(
                 )
                 continue
 
-            if event.event_type in DELETE_EVENT_ENTITY_TYPES:
+            revived = (
+                event.event_type in _REREAD_DELETE_EVENT_TYPES
+                and event.entity_id in entities_map
+            )
+            if event.event_type in DELETE_EVENT_ENTITY_TYPES and not revived:
                 # Delete event — convert and either buffer or yield.
                 # Skip entirely for derived upsert-only passes: the delete is
                 # emitted by the entity type that owns these events (e.g. the
@@ -511,27 +639,21 @@ async def _stream_entity_type(
                     continue
                 pair = removed_album_asset_pair(event)
                 membership = current_memberships.get(pair) if pair is not None else None
-                if membership is not None:
+                if membership is not None and not _album_withheld(membership, stats):
                     # Re-added since: upsert the current row instead.
                     if skip_repeats:
                         emitted_ids.add(membership.id)
                         unacked_cursor = None
                         skipped_repeats = 0
-                    stats.streamed_ids[gumnut_entity_type].add(membership.id)
-                    check_fk_references(
-                        gumnut_entity_type,
-                        membership,
-                        stats,
-                        checkpoint_map,
-                        event.cursor,
-                    )
                     yield (
-                        convert_entity_to_sync_event(
-                            gumnut_entity_type,
+                        _membership_line(
                             membership,
-                            owner_id,
                             event.cursor,
+                            event.cursor,
+                            owner_id,
                             sync_entity_type,
+                            stats,
+                            checkpoint_map,
                         ),
                         1,
                     )
@@ -543,6 +665,10 @@ async def _stream_entity_type(
                     if delete_buffer is not None:
                         delete_buffer.append((json_line, delete_sync_type))
                         stats.buffered_deletes += 1
+                        if event.event_type in _REREAD_DELETE_EVENT_TYPES:
+                            buffered_trash_deletes[event.entity_id].append(
+                                (json_line, delete_sync_type)
+                            )
                     else:
                         yield json_line, 1
                         count += 1
@@ -555,6 +681,14 @@ async def _stream_entity_type(
                     stats.repeat_event_skips += 1
                     continue
                 if event.entity_id in reported_absent_ids:
+                    stats.entity_not_found_skips[gumnut_entity_type] += 1
+                    continue
+                if (
+                    sync_entity_type == SyncEntityType.AlbumUserV1
+                    and event.entity_id in stats.withheld_album_ids
+                ):
+                    # The album pass did not emit this album, so an owner row
+                    # would fail the client's foreign key.
                     stats.entity_not_found_skips[gumnut_entity_type] += 1
                     continue
 
@@ -641,6 +775,12 @@ async def _stream_entity_type(
                     stats.entity_not_found_skips[gumnut_entity_type] += 1
                     continue
 
+                if membership_pass and _album_withheld(
+                    cast(AlbumAssetResponse, entity), stats
+                ):
+                    stats.entity_not_found_skips[gumnut_entity_type] += 1
+                    continue
+
                 # face_created events should not carry person_id.
                 # Face detection always creates faces without a person.
                 # The current entity state may include a person_id assigned
@@ -723,6 +863,12 @@ async def _stream_entity_type(
                     emitted_ids.add(event.entity_id)
                     unacked_cursor = None
                     skipped_repeats = 0
+                # Read later than any buffered trash, this upsert found the
+                # entity live, so those deletes must not follow it.
+                for superseded in buffered_trash_deletes.pop(event.entity_id, []):
+                    if delete_buffer is not None:
+                        delete_buffer.remove(superseded)
+                        stats.buffered_deletes -= 1
 
         if unacked_cursor is not None and skipped_repeats >= _SKIPPED_REPEATS_PER_ACK:
             yield _ack_only_line(sync_entity_type, unacked_cursor), 0
@@ -992,6 +1138,10 @@ async def generate_sync_stream(
             summary_extra["suppressed_face_geometry"] = stats.suppressed_face_geometry
         if stats.absent_asset_deletes > 0:
             summary_extra["absent_asset_deletes"] = stats.absent_asset_deletes
+        if stats.restored_album_memberships > 0:
+            summary_extra["restored_album_memberships"] = (
+                stats.restored_album_memberships
+            )
 
         logger.info("Sync stream summary", extra=summary_extra)
 

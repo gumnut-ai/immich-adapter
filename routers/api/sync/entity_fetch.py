@@ -265,6 +265,23 @@ async def fetch_suppressed_face_ids(
     return {face.id for face in faces if face.asset_id not in exposable_asset_ids}
 
 
+async def list_album_memberships(
+    gumnut_client: AsyncGumnut, album_id: str
+) -> list[AlbumAssetResponse]:
+    """Read every current membership row of one album, following all pages.
+
+    A failure propagates and leaves the event for retry, including a 404 when
+    a page's starting row disappears mid-walk: returning what was read would
+    drop the rest.
+    """
+    return [
+        row
+        async for row in gumnut_client.album_assets.list(
+            album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
+        )
+    ]
+
+
 async def fetch_current_album_memberships(
     gumnut_client: AsyncGumnut, pairs: set[tuple[str, str]]
 ) -> dict[tuple[str, str], AlbumAssetResponse]:
@@ -295,9 +312,7 @@ async def fetch_current_album_memberships(
         wanted = by_album[album_id]
         return [
             row
-            async for row in gumnut_client.album_assets.list(
-                album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
-            )
+            for row in await list_album_memberships(gumnut_client, album_id)
             if row.asset_id in wanted
         ]
 

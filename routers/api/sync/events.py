@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 DELETE_EVENT_ENTITY_TYPES: dict[str, str] = {
     "asset_deleted": "asset",
     "album_deleted": "album",
+    # Trash is reversible, so the album pass re-reads the album first; see
+    # _REREAD_DELETE_EVENT_TYPES in stream.py.
+    "album_trashed": "album",
     "person_deleted": "person",
     "face_deleted": "face",
     "album_asset_removed": "album_asset",
@@ -187,7 +190,7 @@ def make_delete_sync_event(
             SyncEntityType.AssetDeleteV1,
         )
 
-    elif event.event_type == "album_deleted":
+    elif event.event_type in ("album_deleted", "album_trashed"):
         data = SyncAlbumDeleteV1(albumId=safe_uuid_from_album_id(event.entity_id))
         return (
             make_sync_event(
