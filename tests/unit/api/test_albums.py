@@ -11,7 +11,10 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from gumnut import APIStatusError, AsyncGumnut, NotFoundError, omit
-from gumnut.types.albums import AssetsAssociationAddResponse
+from gumnut.types.albums import (
+    AssetsAssociationAddResponse,
+    AssetsAssociationRemoveResponse,
+)
 
 from routers.api.albums import (
     add_assets_to_album,
@@ -57,6 +60,21 @@ def _add_response(
         duplicate_assets=duplicate or [],
         not_found_assets=not_found or [],
     )
+
+
+def _remove_response(
+    removed: list[str] | None = None,
+    not_in_album: list[str] | None = None,
+) -> AssetsAssociationRemoveResponse:
+    return AssetsAssociationRemoveResponse(
+        removed_assets=removed or [],
+        not_in_album_assets=not_in_album or [],
+    )
+
+
+async def _remove_all(album_id: str, *, asset_ids: list[str]):
+    """`remove` side effect that reports every requested id as removed."""
+    return _remove_response(removed=list(asset_ids))
 
 
 class TestGetAllAlbums:
@@ -1490,7 +1508,9 @@ class TestRemoveAssetFromAlbum:
         gumnut_id2 = uuid_to_gumnut_asset_id(asset_id2)
 
         mock_client = Mock()
-        mock_client.albums.assets_associations.remove = AsyncMock(return_value=None)
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            return_value=_remove_response(removed=[gumnut_id1, gumnut_id2])
+        )
 
         request = BulkIdsDto(ids=[asset_id1, asset_id2])
         result = await remove_asset_from_album(sample_uuid, request, client=mock_client)
@@ -1501,6 +1521,97 @@ class TestRemoveAssetFromAlbum:
             uuid_to_gumnut_album_id(sample_uuid),
             asset_ids=[gumnut_id1, gumnut_id2],
         )
+
+    @pytest.mark.anyio
+    async def test_remove_assets_not_in_album_reports_not_found(self, sample_uuid):
+        """Ids the response reports as not in the album fail with not_found."""
+        removed_asset = uuid4()
+        missing_asset = uuid4()
+        removed_gid = uuid_to_gumnut_asset_id(removed_asset)
+        missing_gid = uuid_to_gumnut_asset_id(missing_asset)
+
+        mock_client = Mock()
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            return_value=_remove_response(
+                removed=[removed_gid], not_in_album=[missing_gid]
+            )
+        )
+
+        request = BulkIdsDto(ids=[missing_asset, removed_asset])
+        result = await remove_asset_from_album(sample_uuid, request, client=mock_client)
+
+        assert [item.id for item in result] == [missing_asset, removed_asset]
+        assert result[0].success is False
+        assert result[0].error == BulkIdErrorReason.not_found
+        assert result[1].success is True
+        assert result[1].error is None
+
+    @pytest.mark.anyio
+    async def test_remove_assets_missing_from_response_reports_unknown(
+        self, sample_uuid
+    ):
+        """An id in neither response list fails with unknown, not success."""
+        asset_id = uuid4()
+
+        mock_client = Mock()
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            return_value=_remove_response()
+        )
+
+        result = await remove_asset_from_album(
+            sample_uuid, BulkIdsDto(ids=[asset_id]), client=mock_client
+        )
+
+        assert len(result) == 1
+        assert result[0].success is False
+        assert result[0].error == BulkIdErrorReason.unknown
+
+    @pytest.mark.anyio
+    async def test_remove_assets_repeated_id_reports_first_as_removed(
+        self, sample_uuid
+    ):
+        """A repeated id succeeds once and reports not_found after, like Immich."""
+        asset_id = uuid4()
+        gumnut_id = uuid_to_gumnut_asset_id(asset_id)
+
+        mock_client = Mock()
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            return_value=_remove_response(removed=[gumnut_id])
+        )
+
+        result = await remove_asset_from_album(
+            sample_uuid, BulkIdsDto(ids=[asset_id, asset_id]), client=mock_client
+        )
+
+        assert [(item.success, item.error) for item in result] == [
+            (True, None),
+            (False, BulkIdErrorReason.not_found),
+        ]
+
+    @pytest.mark.anyio
+    async def test_remove_assets_repeated_id_across_chunks(self, sample_uuid):
+        """An id removed by one chunk and absent in a later chunk succeeds once."""
+        repeated = uuid4()
+        fillers = [uuid4() for _ in range(GUMNUT_API_MAX_BULK_IDS - 1)]
+        repeated_gid = uuid_to_gumnut_asset_id(repeated)
+        filler_gids = [uuid_to_gumnut_asset_id(u) for u in fillers]
+
+        mock_client = Mock()
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            side_effect=[
+                _remove_response(removed=[repeated_gid, *filler_gids]),
+                _remove_response(not_in_album=[repeated_gid]),
+            ]
+        )
+
+        request = BulkIdsDto(ids=[repeated, *fillers, repeated])
+        result = await remove_asset_from_album(sample_uuid, request, client=mock_client)
+
+        assert mock_client.albums.assets_associations.remove.call_count == 2
+        assert result[0].success is True
+        assert all(item.success is True for item in result[1:-1])
+        assert result[-1].success is False
+        assert result[-1].error == BulkIdErrorReason.not_found
 
     @pytest.mark.anyio
     async def test_remove_assets_album_not_found_marks_all(self, sample_uuid):
@@ -1575,7 +1686,9 @@ class TestRemoveAssetFromAlbum:
         gumnut_ids = [uuid_to_gumnut_asset_id(u) for u in asset_uuids]
 
         mock_client = Mock()
-        mock_client.albums.assets_associations.remove = AsyncMock(return_value=None)
+        mock_client.albums.assets_associations.remove = AsyncMock(
+            side_effect=_remove_all
+        )
 
         request = BulkIdsDto(ids=asset_uuids)
         result = await remove_asset_from_album(sample_uuid, request, client=mock_client)
@@ -1618,7 +1731,12 @@ class TestRemoveAssetFromAlbum:
         mock_client.albums.assets_associations.remove = AsyncMock(
             side_effect=[
                 make_sdk_status_error(500, "boom"),
-                None,
+                _remove_response(
+                    removed=[
+                        uuid_to_gumnut_asset_id(u)
+                        for u in asset_uuids[GUMNUT_API_MAX_BULK_IDS:]
+                    ]
+                ),
             ]
         )
 
@@ -1641,7 +1759,12 @@ class TestRemoveAssetFromAlbum:
         mock_client = Mock()
         mock_client.albums.assets_associations.remove = AsyncMock(
             side_effect=[
-                None,
+                _remove_response(
+                    removed=[
+                        uuid_to_gumnut_asset_id(u)
+                        for u in asset_uuids[:GUMNUT_API_MAX_BULK_IDS]
+                    ]
+                ),
                 make_sdk_connection_error(),
             ]
         )

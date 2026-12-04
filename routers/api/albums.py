@@ -370,9 +370,11 @@ async def remove_asset_from_album(
 
     gumnut_album_id = uuid_to_gumnut_album_id(id)
 
-    # Upstream splits the request into `removed_assets` and
-    # `not_in_album_assets`. Both report success here; only chunk errors fail
-    # an asset.
+    # The Gumnut API splits each chunk into `removed_assets` and
+    # `not_in_album_assets`. Like Immich, report ids that weren't in the album
+    # as `not_found`.
+    removed: set[str] = set()
+    not_in_album: set[str] = set()
     errors_by_uuid: dict[UUID, BulkIdErrorReason] = {}
     async for outcome in chunked_per_item_bulk(
         request.ids,
@@ -385,9 +387,15 @@ async def remove_asset_from_album(
         if isinstance(outcome, BulkChunkError):
             for asset_uuid in outcome.chunk_uuids:
                 errors_by_uuid[asset_uuid] = outcome.error
+            continue
+        removed.update(outcome.response.removed_assets)
+        not_in_album.update(outcome.response.not_in_album_assets)
 
     results: list[BulkIdResponseDto] = []
+    # Immich reports only the first occurrence of a repeated id as removed.
+    reported_removed: set[str] = set()
     for asset_uuid in request.ids:
+        gumnut_asset_id = uuid_to_gumnut_asset_id(asset_uuid)
         if asset_uuid in errors_by_uuid:
             results.append(
                 BulkIdResponseDto(
@@ -396,8 +404,28 @@ async def remove_asset_from_album(
                     error=errors_by_uuid[asset_uuid],
                 )
             )
-        else:
+        elif gumnut_asset_id in removed and gumnut_asset_id not in reported_removed:
+            reported_removed.add(gumnut_asset_id)
             results.append(BulkIdResponseDto(id=asset_uuid, success=True))
+        elif gumnut_asset_id in removed or gumnut_asset_id in not_in_album:
+            results.append(
+                BulkIdResponseDto(
+                    id=asset_uuid, success=False, error=BulkIdErrorReason.not_found
+                )
+            )
+        else:
+            # Contract drift: every requested id should land in exactly one of
+            # removed / not_in_album. Surface as `unknown` + warning rather
+            # than silently succeeding.
+            logger.warning(
+                "Asset missing from remove_assets bulk response",
+                extra={"album_id": str(id), "asset_id": str(asset_uuid)},
+            )
+            results.append(
+                BulkIdResponseDto(
+                    id=asset_uuid, success=False, error=BulkIdErrorReason.unknown
+                )
+            )
     return results
 
 
