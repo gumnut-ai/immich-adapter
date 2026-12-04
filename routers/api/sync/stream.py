@@ -173,6 +173,8 @@ _DELETE_TYPE_ORDER: list[SyncEntityType] = [
     SyncEntityType.AssetDeleteV1,
     # Delete member assets before their stack; dissolve updates ran in phase 1.
     SyncEntityType.StackDeleteV1,
+    # A pass's ack held until its deletes are delivered.
+    SyncEntityType.SyncAckV1,
 ]
 
 # Request types that are accepted but have no Gumnut equivalent, so nothing is
@@ -457,7 +459,11 @@ async def _stream_entity_type(
     emitted_ids: set[str] = set()
     absent_ids: set[str] = set()
     reported_absent_ids: set[str] = set()
-    buffered_a_delete = False
+    # The membership pass resumes only from its own checkpoint, so once it has
+    # buffered a delete its ack-only lines wait until after the delete phase:
+    # an interrupted stream must not store a checkpoint past an undelivered
+    # removal.
+    holds_deletes = False
     # Restored assets whose memberships this pass has read.
     read_restored_asset_ids: set[str] = set()
     # Owning assets the face pass has read and found to expose face geometry.
@@ -686,11 +692,9 @@ async def _stream_entity_type(
                     skipped_repeats = 0
                     continue
                 # Nothing to deliver: move the checkpoint past it like a
-                # skipped repeat, but not past a delete buffered for the
-                # delete phase, which the stream may end before.
-                if not buffered_a_delete:
-                    unacked_cursor = event.cursor
-                    skipped_repeats += 1
+                # skipped repeat.
+                unacked_cursor = event.cursor
+                skipped_repeats += 1
                 continue
 
             if event.event_type in _SKIPPED_EVENT_TYPES:
@@ -745,7 +749,7 @@ async def _stream_entity_type(
                     if delete_buffer is not None:
                         delete_buffer.append((json_line, delete_sync_type))
                         stats.buffered_deletes += 1
-                        buffered_a_delete = True
+                        holds_deletes = membership_pass
                         if event.event_type in _REREAD_DELETE_EVENT_TYPES:
                             buffered_trash_deletes[event.entity_id].append(
                                 (json_line, delete_sync_type)
@@ -953,8 +957,10 @@ async def _stream_entity_type(
 
         # Ack a page that read restored assets, so an interrupted sync does not
         # read them again.
-        if unacked_cursor is not None and (
-            skipped_repeats >= _SKIPPED_REPEATS_PER_ACK or restored_asset_ids
+        if (
+            unacked_cursor is not None
+            and not holds_deletes
+            and (skipped_repeats >= _SKIPPED_REPEATS_PER_ACK or restored_asset_ids)
         ):
             yield _ack_only_line(sync_entity_type, unacked_cursor), 0
             unacked_cursor = None
@@ -966,7 +972,11 @@ async def _stream_entity_type(
             break
 
     if unacked_cursor is not None:
-        yield _ack_only_line(sync_entity_type, unacked_cursor), 0
+        ack_line = _ack_only_line(sync_entity_type, unacked_cursor)
+        if holds_deletes and delete_buffer is not None:
+            delete_buffer.append((ack_line, SyncEntityType.SyncAckV1))
+        else:
+            yield ack_line, 0
 
     if count > 0:
         logger.debug(
@@ -1193,11 +1203,13 @@ async def generate_sync_stream(
                 "the upsert checkpoint",
                 extra={
                     "user_id": owner_id,
-                    "buffered_deletes": len(delete_buffer),
+                    "buffered_deletes": stats.buffered_deletes,
                 },
             )
         for json_line, delete_entity_type in _yield_buffered_deletes(delete_buffer):
             yield json_line
+            if delete_entity_type == SyncEntityType.SyncAckV1:
+                continue
             event_counts[delete_entity_type.value] = (
                 event_counts.get(delete_entity_type.value, 0) + 1
             )

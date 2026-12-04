@@ -231,9 +231,9 @@ album the client lacks fails the client's foreign key, and the restore that
 made it live again is in a later sync, which re-sends the memberships.
 
 Restore listings, by album or by asset, read current state, not the sync's
-bound. A membership added during the sync can therefore name an asset or album
-created after the bound, which the client lacks; that batch fails and the next
-sync, which delivers the parent first, re-sends it.
+bound. A membership can therefore name an asset or album the client lacks, such
+as one created after the bound; that batch fails and the next sync, which
+delivers the parent first, re-sends it.
 
 This relies on the Gumnut API hiding a trashed album's memberships from
 membership reads: a membership read while its album is in trash would
@@ -266,13 +266,12 @@ checkpoint as its `album` events. On `asset_restored` it lists the asset's
 current memberships by `asset_id`. It emits those not already emitted in the
 pass, even rows an earlier read in the pass found absent, and skips rows whose
 album this stream withheld. Other asset events emit nothing and move the
-checkpoint like skipped repeats. Neither album nor asset events move it past a
-removal buffered for the delete phase: an asset event follows most removals,
-and acking past one would lose it if the stream ended first (see
-[Interrupted delete phase](#interrupted-delete-phase)).
+checkpoint like skipped repeats.
 
 The rows use the album restore's ack hold, and a page that read a restore ends
-with an ack, so an interrupted sync does not repeat a bulk restore's reads.
+with an ack, so an interrupted sync does not repeat a bulk restore's reads,
+unless the pass has buffered a removal (see
+[Interrupted delete phase](#interrupted-delete-phase)).
 Each restored asset costs one membership read, even when it is in no album. A
 plain trash and restore re-sends rows the client kept, which it ignores.
 
@@ -377,6 +376,13 @@ cursor can fall behind an acknowledged upsert cursor and the client may retain a
 stale entity until a full sync. The implementation logs this condition. A
 two-pass checkpoint model could remove the tradeoff, but the current design
 prioritizes preventing unacknowledgeable FK failures.
+
+The `AlbumToAssetsV1` pass narrows this. It reads asset events, which follow
+most membership removals and would otherwise ack past them. Once it buffers a
+removal, its `SyncAckV1` lines wait until after the delete phase, so only a
+delivered membership row can still ack past the removal. An interrupted stream
+resumes from its last acked line; a completed one moves the checkpoint to the
+pass's end.
 
 ## Debugging Immich Mobile Logs
 

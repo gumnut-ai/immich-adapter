@@ -844,9 +844,10 @@ class TestAssetRestore:
         assert library.asset_membership_reads() == [ASSET_ID]
 
     @pytest.mark.anyio
-    async def test_asset_events_do_not_ack_past_a_buffered_removal(self):
-        """The removal is delivered in the delete phase; acking the asset
-        event first would lose it if the stream ended before that phase."""
+    async def test_the_pass_ack_follows_a_buffered_removal(self):
+        """The removal is delivered in the delete phase. Acking the later
+        asset events first would lose it if the stream ended before that
+        phase; never acking them would re-read them on every sync."""
         removed = _membership(2)
         library = FakeLibrary(
             [
@@ -857,12 +858,43 @@ class TestAssetRestore:
             ]
         )
 
-        lines = await library.sync(MEMBERSHIPS, {SyncEntityType.AlbumToAssetV1: "c0"})
+        first = await library.sync(MEMBERSHIPS, {SyncEntityType.AlbumToAssetV1: "c0"})
 
-        assert _lines(lines) == [
+        assert _lines(first) == [
             ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x1|"),
+            ("SyncAckV1", "AlbumToAssetV1|r1|"),
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
+        library.client.album_assets.list.reset_mock()
+
+        second = await library.sync(
+            MEMBERSHIPS,
+            {SyncEntityType.AlbumToAssetV1: "c0", **_stored_checkpoints(first)},
+        )
+
+        assert _types(second) == ["SyncCompleteV1"]
+        library.client.album_assets.list.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_a_stream_cut_before_the_delete_phase_rereads_the_removal(self):
+        removed = _membership(2)
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c0"),
+                _removed(removed, "x1"),
+                _asset_event("asset_restored", "r1", ASSET_ID),
+            ],
+            events_page_size=1,
+        )
+        start = {SyncEntityType.AlbumToAssetV1: "c0"}
+        first = await library.sync(MEMBERSHIPS, start)
+        delete_phase = _types(first).index("AlbumToAssetDeleteV1")
+
+        resumed = await library.sync(
+            MEMBERSHIPS, {**start, **_stored_checkpoints(first[:delete_phase])}
+        )
+
+        assert "AlbumToAssetDeleteV1" in _types(resumed)
 
     @pytest.mark.anyio
     async def test_a_page_that_read_restores_is_acked(self):
