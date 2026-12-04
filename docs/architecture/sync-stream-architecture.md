@@ -230,10 +230,10 @@ album-user and membership passes skip every row of such an album: a row for an
 album the client lacks fails the client's foreign key, and the restore that
 made it live again is in a later sync, which re-sends the memberships.
 
-The membership listing reads current state, not the sync's bound. A membership
-added during the sync for an asset created after the bound can therefore reach
-a client that lacks the asset; that batch fails and the next sync, which
-delivers the asset first, re-sends it.
+Restore listings, by album or by asset, read current state, not the sync's
+bound. A membership added during the sync can therefore name an asset or album
+created after the bound, which the client lacks; that batch fails and the next
+sync, which delivers the parent first, re-sends it.
 
 This relies on the Gumnut API hiding a trashed album's memberships from
 membership reads: a membership read while its album is in trash would
@@ -266,20 +266,22 @@ checkpoint as its `album` events. On `asset_restored` it lists the asset's
 current memberships by `asset_id`. It emits those not already emitted in the
 pass, even rows an earlier read in the pass found absent, and skips rows whose
 album this stream withheld. Other asset events emit nothing and move the
-checkpoint like skipped repeats.
+checkpoint like skipped repeats. Neither album nor asset events move it past a
+removal buffered for the delete phase: an asset event follows most removals,
+and acking past one would lose it if the stream ended first (see
+[Interrupted delete phase](#interrupted-delete-phase)).
 
-Reads are current state, so the pass reads each restored asset at most once,
-and it reads every restore on an events page together. A page that read a
-restore ends with an ack, so an interrupted sync does not read a bulk restore
-again. The rows use the album restore's ack hold. A plain trash and restore
-re-sends rows the client kept, which it ignores.
+The rows use the album restore's ack hold, and a page that read a restore ends
+with an ack, so an interrupted sync does not repeat a bulk restore's reads.
+Each restored asset costs one membership read, even when it is in no album. A
+plain trash and restore re-sends rows the client kept, which it ignores.
 
 A pass with no checkpoint, such as a first sync or one after a reset, leaves
-asset events out. It reads every membership's add against current state, and
-every restore up to the sync's bound committed before that read, so a restore
-there would find nothing new. This spares a first sync of a large library from
-paging the asset history a second time. A later pass resumes from a feed
-position, which does not depend on the event types read.
+asset events out. It reads every membership's add against current state, which
+already reflects every restore up to the sync's bound, so a restore event there
+would add nothing. A later pass resumes from a feed position, which does not
+depend on the event types read. That position is the pass's last album or
+membership event, so the next sync still pages the asset events after it.
 
 ## Stacks (StacksV1)
 

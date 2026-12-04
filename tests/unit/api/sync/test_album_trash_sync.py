@@ -64,6 +64,12 @@ def _membership(n: int, album_id: str = ALBUM_ID) -> Mock:
     return row
 
 
+# The assets of _membership(1) and _membership(2).
+ASSET_ID = _membership(1).asset_id
+OTHER_ASSET_ID = _membership(2).asset_id
+MEMBERSHIPS = [SyncRequestType.AlbumToAssetsV1]
+
+
 def _album_event(event_type: str, cursor: str, album_id: str = ALBUM_ID) -> Mock:
     return create_mock_event("album", album_id, event_type, NOW, cursor)
 
@@ -139,7 +145,7 @@ class FakeLibrary:
             return create_mock_entity_page(
                 [row for row in visible if row.id in kwargs["ids"]]
             )
-        if "album_id" not in kwargs:
+        if set(kwargs) == {"asset_id", "limit"}:
             assert kwargs["limit"] == PAGE_SIZE
             return MockPaginatedListing(
                 [row for row in visible if row.asset_id == kwargs["asset_id"]],
@@ -155,7 +161,7 @@ class FakeLibrary:
         self.listings.append(listing)
         return listing
 
-    def membership_reads(self) -> list[str]:
+    def album_membership_reads(self) -> list[str]:
         """Album IDs whose whole membership was listed."""
         return [
             call.kwargs["album_id"]
@@ -310,7 +316,7 @@ class TestAlbumTrash:
         lines = await library.sync(ALL_TYPES)
 
         assert _types(lines) == ["SyncAckV1", "AlbumDeleteV1", "SyncCompleteV1"]
-        assert library.membership_reads() == []
+        assert library.album_membership_reads() == []
 
 
 class TestAlbumRestore:
@@ -337,7 +343,7 @@ class TestAlbumRestore:
             str(UUID(int=1001)),
             str(UUID(int=1002)),
         }
-        assert library.membership_reads() == [ALBUM_ID]
+        assert library.album_membership_reads() == [ALBUM_ID]
 
     @pytest.mark.anyio
     async def test_rows_hold_the_ack_before_the_restore_across_pages(self):
@@ -483,7 +489,7 @@ class TestAlbumRestore:
             ("SyncAckV1", "AlbumToAssetV1|r1|"),
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
-        assert library.membership_reads() == []
+        assert library.album_membership_reads() == []
 
     @pytest.mark.anyio
     async def test_restore_skipped_when_the_album_pass_found_it_not_live(self):
@@ -505,7 +511,7 @@ class TestAlbumRestore:
         lines = await library.sync(ALL_TYPES)
 
         assert _types(lines) == ["SyncAckV1", "SyncCompleteV1"]
-        assert library.membership_reads() == []
+        assert library.album_membership_reads() == []
 
     @pytest.mark.anyio
     async def test_memberships_of_a_withheld_album_are_not_sent(self):
@@ -573,7 +579,9 @@ class TestMembershipFeedAlbumEvents:
         library.client.albums.list.assert_not_called()
 
     @pytest.mark.anyio
-    async def test_membership_pass_reads_album_events_from_its_checkpoint(self):
+    async def test_membership_pass_reads_album_and_asset_events_from_its_checkpoint(
+        self,
+    ):
         library = FakeLibrary([_album_event("album_created", "c0")])
 
         await library.sync(
@@ -584,11 +592,6 @@ class TestMembershipFeedAlbumEvents:
         kwargs = library.client.events.get.call_args.kwargs
         assert kwargs["entity_types"] == "album_asset,album,asset"
         assert kwargs["after_cursor"] == "c0"
-
-
-ASSET_ID = uuid_to_gumnut_asset_id(UUID(int=1001))
-OTHER_ASSET_ID = uuid_to_gumnut_asset_id(UUID(int=1002))
-MEMBERSHIPS = [SyncRequestType.AlbumToAssetsV1]
 
 
 class TestAssetRestore:
@@ -749,6 +752,7 @@ class TestAssetRestore:
         and a membership row would fail its foreign key."""
         library = FakeLibrary(
             [
+                _album_event("album_created", "c0"),
                 _album_event("album_updated", "u1"),
                 _asset_event("asset_restored", "r1", ASSET_ID),
             ],
@@ -759,7 +763,6 @@ class TestAssetRestore:
             SyncEntityType.AlbumUserV1: "c0",
             SyncEntityType.AlbumToAssetV1: "c0",
         }
-        library.feed.insert(0, _album_event("album_created", "c0"))
 
         lines = await library.sync(ALL_TYPES, start)
 
@@ -823,6 +826,43 @@ class TestAssetRestore:
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
         assert library.asset_membership_reads() == [ASSET_ID, OTHER_ASSET_ID]
+
+    @pytest.mark.anyio
+    async def test_each_restored_asset_is_read_once_across_pages(self):
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c0"),
+                _asset_event("asset_restored", "r1", ASSET_ID),
+                _asset_event("asset_restored", "r2", ASSET_ID),
+            ],
+            members=[_membership(1)],
+            events_page_size=1,
+        )
+
+        await library.sync(MEMBERSHIPS, {SyncEntityType.AlbumToAssetV1: "c0"})
+
+        assert library.asset_membership_reads() == [ASSET_ID]
+
+    @pytest.mark.anyio
+    async def test_asset_events_do_not_ack_past_a_buffered_removal(self):
+        """The removal is delivered in the delete phase; acking the asset
+        event first would lose it if the stream ended before that phase."""
+        removed = _membership(2)
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c0"),
+                _removed(removed, "x1"),
+                _asset_event("asset_updated", "u1", ASSET_ID),
+                _asset_event("asset_restored", "r1", ASSET_ID),
+            ]
+        )
+
+        lines = await library.sync(MEMBERSHIPS, {SyncEntityType.AlbumToAssetV1: "c0"})
+
+        assert _lines(lines) == [
+            ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
 
     @pytest.mark.anyio
     async def test_a_page_that_read_restores_is_acked(self):

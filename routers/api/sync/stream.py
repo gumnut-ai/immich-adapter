@@ -152,11 +152,9 @@ _CURRENT_STATE_ENTITY_TYPES: frozenset[str] = frozenset(
 # asset events are explained in "Album Trash and Restore" and "Asset Restore"
 # in the sync stream architecture doc.
 _REREAD_DELETE_EVENT_TYPES: frozenset[str] = frozenset({"album_trashed"})
-_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album,asset"
-# A pass with no checkpoint reads every membership's add against current state,
-# which already reflects each restore up to the sync's bound, so it leaves out
-# asset events, the bulk of a library's feed.
+# A membership pass with no checkpoint leaves asset events out.
 _FIRST_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album"
+_MEMBERSHIP_FEED_ENTITY_TYPES = f"{_FIRST_MEMBERSHIP_FEED_ENTITY_TYPES},asset"
 
 # Skipped repeats that may go unacked before a page ends with a SyncAckV1
 # line. A larger value re-reads more after an interrupted sync; a smaller one
@@ -459,6 +457,7 @@ async def _stream_entity_type(
     emitted_ids: set[str] = set()
     absent_ids: set[str] = set()
     reported_absent_ids: set[str] = set()
+    buffered_a_delete = False
     # Restored assets whose memberships this pass has read.
     read_restored_asset_ids: set[str] = set()
     # Owning assets the face pass has read and found to expose face geometry.
@@ -687,9 +686,11 @@ async def _stream_entity_type(
                     skipped_repeats = 0
                     continue
                 # Nothing to deliver: move the checkpoint past it like a
-                # skipped repeat.
-                unacked_cursor = event.cursor
-                skipped_repeats += 1
+                # skipped repeat, but not past a delete buffered for the
+                # delete phase, which the stream may end before.
+                if not buffered_a_delete:
+                    unacked_cursor = event.cursor
+                    skipped_repeats += 1
                 continue
 
             if event.event_type in _SKIPPED_EVENT_TYPES:
@@ -744,6 +745,7 @@ async def _stream_entity_type(
                     if delete_buffer is not None:
                         delete_buffer.append((json_line, delete_sync_type))
                         stats.buffered_deletes += 1
+                        buffered_a_delete = True
                         if event.event_type in _REREAD_DELETE_EVENT_TYPES:
                             buffered_trash_deletes[event.entity_id].append(
                                 (json_line, delete_sync_type)
