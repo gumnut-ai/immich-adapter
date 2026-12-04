@@ -32,6 +32,7 @@ from routers.api.sync.entity_fetch import (
     fetch_entities_map,
     fetch_suppressed_face_ids,
     list_album_memberships,
+    list_asset_memberships,
 )
 from routers.api.sync.events import (
     DELETE_EVENT_ENTITY_TYPES,
@@ -147,11 +148,11 @@ _CURRENT_STATE_ENTITY_TYPES: frozenset[str] = frozenset(
 )
 
 # Delete events whose entity can come back: the pass re-reads the entity and
-# upserts it when it is live again. This and the membership pass's album
-# events are explained in "Album Trash and Restore" in the sync stream
-# architecture doc.
+# upserts it when it is live again. This and the membership pass's album and
+# asset events are explained in "Album Trash and Restore" and "Asset Restore"
+# in the sync stream architecture doc.
 _REREAD_DELETE_EVENT_TYPES: frozenset[str] = frozenset({"album_trashed"})
-_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album"
+_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album,asset"
 
 # Skipped repeats that may go unacked before a page ends with a SyncAckV1
 # line. A larger value re-reads more after an interrupted sync; a smaller one
@@ -339,6 +340,44 @@ def _membership_line(
     )
 
 
+def _restored_membership_lines(
+    rows: list[AlbumAssetResponse],
+    event_cursor: str,
+    hold_cursor: str | None,
+    emitted_ids: set[str],
+    owner_id: UUID,
+    sync_entity_type: SyncEntityType,
+    stats: SyncStreamStats,
+    checkpoint_map: dict[SyncEntityType, Checkpoint],
+) -> list[str]:
+    """Lines re-sending the memberships a restore brought back.
+
+    Rows already emitted in the pass or whose album was withheld are dropped.
+    Only the last row acks the restore; the others hold the position before it.
+    """
+    rows = [
+        row
+        for row in rows
+        if row.id not in emitted_ids and not _album_withheld(row, stats)
+    ]
+    lines = []
+    for index, row in enumerate(rows):
+        ack_cursor = event_cursor if index == len(rows) - 1 else hold_cursor
+        emitted_ids.add(row.id)
+        lines.append(
+            _membership_line(
+                row,
+                ack_cursor or "",
+                event_cursor,
+                owner_id,
+                sync_entity_type,
+                stats,
+                checkpoint_map,
+            )
+        )
+    return lines
+
+
 def _ack_only_line(sync_entity_type: SyncEntityType, cursor: str) -> str:
     """A SyncAckV1 line: it delivers no row and moves the pass's checkpoint."""
     return make_sync_event(
@@ -406,12 +445,15 @@ async def _stream_entity_type(
     # pass did not return. The feed holds only committed changes, so such a
     # row is deleted and is not read or reported again. Metadata is the
     # exception: its read also misses an asset that is trashed or outside the
-    # session library, either of which can change mid-pass.
+    # session library, either of which can change mid-pass. A membership
+    # hidden by a trashed album or asset is absent too; its restore re-sends it.
     skip_repeats = gumnut_entity_type in _CURRENT_STATE_ENTITY_TYPES
     absence_is_final = skip_repeats and gumnut_entity_type != "metadata"
     emitted_ids: set[str] = set()
     absent_ids: set[str] = set()
     reported_absent_ids: set[str] = set()
+    # Restored assets whose memberships this pass has read.
+    read_restored_asset_ids: set[str] = set()
     # Owning assets the face pass has read and found to expose face geometry.
     exposable_asset_ids: set[str] = set()
     # Cursor of the latest skipped repeat since the last emitted row.
@@ -439,14 +481,13 @@ async def _stream_entity_type(
         if not events:
             break
 
-        # In the membership pass, album events only drive restores; keep them
-        # out of every album_asset read below.
-        album_events = (
-            [event for event in events if event.entity_type == "album"]
+        # In the membership pass, album and asset events only drive restores;
+        # keep them out of every album_asset read below.
+        own_events = (
+            [event for event in events if event.entity_type == "album_asset"]
             if membership_pass
-            else []
+            else events
         )
-        own_events = [event for event in events if event not in album_events]
 
         # Collect entity IDs from upsert events (non-delete, non-skipped), and
         # from deletes that a live entity reverses.
@@ -553,12 +594,17 @@ async def _stream_entity_type(
 
         # Re-send a restored album's memberships only while it is live and
         # this stream's album pass did not withhold it.
-        restored_album_ids = [
-            event.entity_id
-            for event in album_events
-            if event.event_type == "album_restored"
-            and event.entity_id not in stats.withheld_album_ids
-        ]
+        restored_album_ids = (
+            [
+                event.entity_id
+                for event in events
+                if event.entity_type == "album"
+                and event.event_type == "album_restored"
+                and event.entity_id not in stats.withheld_album_ids
+            ]
+            if membership_pass
+            else []
+        )
         live_restored_albums: set[str] = set()
         if restored_album_ids:
             live_albums, _ = await fetch_entities_map(
@@ -566,47 +612,73 @@ async def _stream_entity_type(
             )
             live_restored_albums = set(live_albums)
 
+        # Re-send a restored asset's memberships, which membership reads hid
+        # while it was in trash. Reads are current state, so one per asset
+        # per pass is enough; a later restore of the same asset adds nothing.
+        restored_asset_ids = (
+            list(
+                dict.fromkeys(
+                    event.entity_id
+                    for event in events
+                    if event.entity_type == "asset"
+                    and event.event_type == "asset_restored"
+                    and event.entity_id not in read_restored_asset_ids
+                )
+            )
+            if membership_pass
+            else []
+        )
+        restored_asset_rows: dict[str, list[AlbumAssetResponse]] = {}
+        if restored_asset_ids:
+            restored_asset_rows = dict(
+                zip(
+                    restored_asset_ids,
+                    await gather_with_concurrency(
+                        [
+                            list_asset_memberships(gumnut_client, asset_id)
+                            for asset_id in restored_asset_ids
+                        ],
+                        cancel_on_error=True,
+                    ),
+                    strict=True,
+                )
+            )
+            read_restored_asset_ids.update(restored_asset_ids)
+
         # Process events in order
         for event in events:
             hold_cursor, prev_cursor = prev_cursor, event.cursor
 
-            if event in album_events:
+            if membership_pass and event.entity_type != "album_asset":
+                rows: list[AlbumAssetResponse] = []
                 if (
                     event.event_type == "album_restored"
                     and event.entity_id in live_restored_albums
                 ):
-                    rows = [
-                        row
-                        for row in await list_album_memberships(
-                            gumnut_client, event.entity_id
-                        )
-                        if row.id not in emitted_ids
-                    ]
-                    for index, row in enumerate(rows):
-                        # Only the last row acks the restore; the others hold
-                        # the position before it.
-                        ack_cursor = (
-                            event.cursor if index == len(rows) - 1 else hold_cursor
-                        )
-                        emitted_ids.add(row.id)
-                        yield (
-                            _membership_line(
-                                row,
-                                ack_cursor or "",
-                                event.cursor,
-                                owner_id,
-                                sync_entity_type,
-                                stats,
-                                checkpoint_map,
-                            ),
-                            1,
-                        )
-                        count += 1
-                    if rows:
-                        stats.restored_album_memberships += len(rows)
-                        unacked_cursor = None
-                        skipped_repeats = 0
-                        continue
+                    rows = await list_album_memberships(gumnut_client, event.entity_id)
+                elif event.event_type == "asset_restored":
+                    rows = restored_asset_rows.pop(event.entity_id, [])
+                lines = _restored_membership_lines(
+                    rows,
+                    event.cursor,
+                    hold_cursor,
+                    emitted_ids,
+                    owner_id,
+                    sync_entity_type,
+                    stats,
+                    checkpoint_map,
+                )
+                for line in lines:
+                    yield line, 1
+                count += len(lines)
+                if lines:
+                    if event.entity_type == "album":
+                        stats.restored_album_memberships += len(lines)
+                    else:
+                        stats.restored_asset_memberships += len(lines)
+                    unacked_cursor = None
+                    skipped_repeats = 0
+                    continue
                 # Nothing to deliver: move the checkpoint past it like a
                 # skipped repeat.
                 unacked_cursor = event.cursor
@@ -870,7 +942,11 @@ async def _stream_entity_type(
                         delete_buffer.remove(superseded)
                         stats.buffered_deletes -= 1
 
-        if unacked_cursor is not None and skipped_repeats >= _SKIPPED_REPEATS_PER_ACK:
+        # Ack a page that read restored assets, so an interrupted sync does not
+        # read them again.
+        if unacked_cursor is not None and (
+            skipped_repeats >= _SKIPPED_REPEATS_PER_ACK or restored_asset_ids
+        ):
             yield _ack_only_line(sync_entity_type, unacked_cursor), 0
             unacked_cursor = None
             skipped_repeats = 0
@@ -1141,6 +1217,10 @@ async def generate_sync_stream(
         if stats.restored_album_memberships > 0:
             summary_extra["restored_album_memberships"] = (
                 stats.restored_album_memberships
+            )
+        if stats.restored_asset_memberships > 0:
+            summary_extra["restored_asset_memberships"] = (
+                stats.restored_asset_memberships
             )
 
         logger.info("Sync stream summary", extra=summary_extra)

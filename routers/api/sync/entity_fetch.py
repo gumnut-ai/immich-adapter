@@ -282,6 +282,22 @@ async def list_album_memberships(
     ]
 
 
+async def list_asset_memberships(
+    gumnut_client: AsyncGumnut, asset_id: str
+) -> list[AlbumAssetResponse]:
+    """Read every current membership row of one asset, following all pages.
+
+    A trashed or deleted asset has none. A failure propagates, as in
+    ``list_album_memberships``.
+    """
+    return [
+        row
+        async for row in gumnut_client.album_assets.list(
+            asset_id=asset_id, limit=GUMNUT_API_MAX_BULK_IDS
+        )
+    ]
+
+
 async def fetch_current_album_memberships(
     gumnut_client: AsyncGumnut, pairs: set[tuple[str, str]]
 ) -> dict[tuple[str, str], AlbumAssetResponse]:

@@ -1,6 +1,6 @@
 ---
 title: "Sync Stream Architecture"
-last-updated: 2026-12-01
+last-updated: 2026-12-03
 ---
 
 # Sync Stream Architecture
@@ -53,9 +53,10 @@ Two types are exceptions. A stack absent from the read counts as deleted only
 once the guard in [Stacks](#stacks-stacksv1) has explained or confirmed the
 absence. Metadata is re-read: its read also misses an asset that is trashed or
 outside the session library, which can change mid-pass. A membership hidden by
-an album in trash is also absent without being deleted; an album restore
+an album or asset in trash is also absent without being deleted; its restore
 re-sends it regardless (see
-[Album Trash and Restore](#album-trash-and-restore)).
+[Album Trash and Restore](#album-trash-and-restore) and
+[Asset Restore](#asset-restore)).
 
 A skipped event carries no ack. So the client's checkpoint still moves past a
 run of repeats, the pass emits a `SyncAckV1` line — a no-op the client echoes
@@ -215,7 +216,8 @@ with no membership events, so the adapter must send everything again:
   for `album_trashed` and upserts it if it is live again, and an upsert later
   in the pass drops a delete buffered from an earlier read of the same album.
 - **Memberships.** The `AlbumToAssetsV1` pass reads `album` events as well as
-  `album_asset` events, from its own checkpoint. One feed keeps a restore in
+  `album_asset` events, from its own checkpoint (and `asset` events; see
+  [Asset Restore](#asset-restore)). One feed keeps a restore in
   order with membership changes around it, and the restore reaches this pass
   even when the album pass delivered the album in an earlier sync. On
   `album_restored` the pass reads the album's current memberships and emits
@@ -236,8 +238,8 @@ delivers the asset first, re-sends it.
 This relies on the Gumnut API hiding a trashed album's memberships from
 membership reads: a membership read while its album is in trash would
 otherwise name an album the client no longer has. Membership reads also hide
-assets in trash, so a restore does not re-send those memberships, as a first
-sync does not.
+assets in trash, so an album restore does not re-send those memberships; the
+asset's restore does (see [Asset Restore](#asset-restore)).
 
 The client acks only the last line of each run it applies, at most 5000 lines
 at a time. So every membership row of a restore except the last acks the event
@@ -247,6 +249,30 @@ harmless because the client inserts memberships idempotently. With no earlier
 position the held rows carry an empty cursor, which the ack endpoint does not
 store. A resume cursor inside the album was rejected: a rolled-back adapter
 would pass it to the events API as a malformed cursor.
+
+## Asset Restore
+
+An asset in trash stays on the client with `deletedAt` set, and so do the
+memberships the client already has, but membership reads hide them. Restoring
+records only `asset_restored`, with no membership events. So a client misses a
+membership after the restore when:
+
+- the stream read the membership's add while the asset was in trash; or
+- the album was trashed, which drops its memberships on the client, and
+  restored before the asset was.
+
+So the `AlbumToAssetsV1` pass reads `asset` events too, from the same feed and
+checkpoint as its `album` events. On `asset_restored` it lists the asset's
+current memberships by `asset_id`. It emits those not already emitted in the
+pass, even rows an earlier read in the pass found absent, and skips rows whose
+album this stream withheld. Other asset events emit nothing and move the
+checkpoint like skipped repeats.
+
+Reads are current state, so the pass reads each restored asset at most once,
+and it reads every restore on an events page together. A page that read a
+restore ends with an ack, so an interrupted sync does not read a bulk restore
+again. The rows use the album restore's ack hold. A plain trash and restore
+re-sends rows the client kept, which it ignores.
 
 ## Stacks (StacksV1)
 

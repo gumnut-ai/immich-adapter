@@ -133,6 +133,7 @@ class SyncStreamStats:
     suppressed_face_geometry: int = 0
     absent_asset_deletes: int = 0
     restored_album_memberships: int = 0
+    restored_asset_memberships: int = 0
     # Albums the album pass last read as not live, so it sent no upsert after.
     withheld_album_ids: set[str] = field(default_factory=set)
 
