@@ -80,9 +80,8 @@ async def chunked_per_item_bulk[T](
 
     The caller is responsible for composing the final
     `List[BulkIdResponseDto]` from the yielded outcomes — that's where
-    response-shape variation between endpoints lives (e.g. `add` accumulates
-    `added`/`duplicate`/`not_found` sets, `remove` accumulates
-    `removed`/`not_in_album` sets).
+    response-shape variation between endpoints lives (see the album add and
+    remove routes in `routers/api/albums.py`).
     """
     request_size = len(asset_uuids)
     for chunk_uuids in batched(asset_uuids, GUMNUT_API_MAX_BULK_IDS):
