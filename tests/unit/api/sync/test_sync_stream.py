@@ -1209,7 +1209,7 @@ class TestGenerateSyncStream:
 
         # Verify album_assets.list was called with correct IDs
         mock_client.album_assets.list.assert_called_once_with(
-            ids=[album_asset_data.id], limit=1
+            ids=[album_asset_data.id], asset_state="all", limit=1
         )
 
     @pytest.mark.anyio
@@ -1250,7 +1250,7 @@ class TestGenerateSyncStream:
         assert ack_parts[1] == "cursor_del_aa"
         assert events[1]["type"] == "SyncCompleteV1"
         mock_client.album_assets.list.assert_called_once_with(
-            album_id=album_id, asset_id=asset_id, limit=1
+            album_id=album_id, asset_id=asset_id, asset_state="all", limit=1
         )
 
     @pytest.mark.anyio
@@ -1302,7 +1302,7 @@ class TestGenerateSyncStream:
             "SyncCompleteV1",
         ]
         mock_client.album_assets.list.assert_called_once_with(
-            album_id=album_id, limit=200
+            album_id=album_id, asset_state="all", limit=200
         )
 
     @pytest.mark.anyio
@@ -1386,7 +1386,10 @@ class TestGenerateSyncStream:
         assert [e["type"] for e in events] == ["AlbumToAssetV1", "SyncCompleteV1"]
         assert events[0]["ack"].split("|")[1] == "cursor_del_aa"
         mock_client.album_assets.list.assert_called_once_with(
-            album_id=membership.album_id, asset_id=membership.asset_id, limit=1
+            album_id=membership.album_id,
+            asset_id=membership.asset_id,
+            asset_state="all",
+            limit=1,
         )
 
     @pytest.mark.anyio
