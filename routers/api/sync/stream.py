@@ -749,7 +749,11 @@ async def _stream_entity_type(
                     if delete_buffer is not None:
                         delete_buffer.append((json_line, delete_sync_type))
                         stats.buffered_deletes += 1
-                        holds_deletes = membership_pass
+                        if membership_pass:
+                            # The held ack follows the delete, so it may
+                            # cover the removal.
+                            holds_deletes = True
+                            unacked_cursor = event.cursor
                         if event.event_type in _REREAD_DELETE_EVENT_TYPES:
                             buffered_trash_deletes[event.entity_id].append(
                                 (json_line, delete_sync_type)

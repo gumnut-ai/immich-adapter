@@ -1238,7 +1238,7 @@ class TestGenerateSyncStream:
             generate_sync_stream(mock_client, request, checkpoint_map, mock_user)
         )
 
-        assert len(events) == 2
+        assert len(events) == 3
         assert events[0]["type"] == "AlbumToAssetDeleteV1"
         assert events[0]["data"]["albumId"] == str(TEST_UUID)
         assert events[0]["data"]["assetId"] == str(
@@ -1248,7 +1248,10 @@ class TestGenerateSyncStream:
         ack_parts = events[0]["ack"].split("|")
         assert ack_parts[0] == "AlbumToAssetDeleteV1"
         assert ack_parts[1] == "cursor_del_aa"
-        assert events[1]["type"] == "SyncCompleteV1"
+        # The membership pass's own checkpoint follows the delete.
+        assert events[1]["type"] == "SyncAckV1"
+        assert events[1]["ack"] == "AlbumToAssetV1|cursor_del_aa|"
+        assert events[2]["type"] == "SyncCompleteV1"
         mock_client.album_assets.list.assert_called_once_with(
             album_id=album_id, asset_id=asset_id, limit=1
         )
@@ -1299,6 +1302,7 @@ class TestGenerateSyncStream:
             "AlbumToAssetDeleteV1",
             "AlbumToAssetDeleteV1",
             "AlbumToAssetV1",
+            "SyncAckV1",
             "SyncCompleteV1",
         ]
         mock_client.album_assets.list.assert_called_once_with(
@@ -1345,6 +1349,7 @@ class TestGenerateSyncStream:
         assert [e["type"] for e in events] == [
             "AlbumToAssetDeleteV1",
             "AlbumToAssetDeleteV1",
+            "SyncAckV1",
             "SyncCompleteV1",
         ]
         mock_client.album_assets.list.assert_not_called()

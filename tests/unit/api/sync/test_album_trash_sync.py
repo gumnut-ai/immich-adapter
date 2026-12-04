@@ -455,6 +455,7 @@ class TestAlbumRestore:
         assert _lines(lines) == [
             ("AlbumToAssetV1", "AlbumToAssetV1|r1|"),
             ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x1|"),
+            ("SyncAckV1", "AlbumToAssetV1|x1|"),
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
         assert lines[0]["data"]["assetId"] == str(UUID(int=1001))
@@ -874,6 +875,30 @@ class TestAssetRestore:
 
         assert _types(second) == ["SyncCompleteV1"]
         library.client.album_assets.list.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_a_pass_ending_in_a_removal_acks_it(self):
+        removed = _membership(2)
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c0"),
+                _asset_event("asset_updated", "u1", ASSET_ID),
+                _removed(removed, "x1"),
+            ]
+        )
+        start = {SyncEntityType.AlbumToAssetV1: "c0"}
+
+        first = await library.sync(MEMBERSHIPS, start)
+        second = await library.sync(
+            MEMBERSHIPS, {**start, **_stored_checkpoints(first)}
+        )
+
+        assert _lines(first) == [
+            ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x1|"),
+            ("SyncAckV1", "AlbumToAssetV1|x1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
+        assert _types(second) == ["SyncCompleteV1"]
 
     @pytest.mark.anyio
     async def test_a_stream_cut_before_the_delete_phase_rereads_the_removal(self):

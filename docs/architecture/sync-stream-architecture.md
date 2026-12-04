@@ -262,7 +262,8 @@ membership after the restore when:
   restored before the asset was.
 
 So the `AlbumToAssetsV1` pass reads `asset` events too, from the same feed and
-checkpoint as its `album` events. On `asset_restored` it lists the asset's
+checkpoint as its `album` events, and pages about as many events as the asset
+pass. On `asset_restored` it lists the asset's
 current memberships by `asset_id`. It emits those not already emitted in the
 pass, even rows an earlier read in the pass found absent, and skips rows whose
 album this stream withheld. Other asset events emit nothing and move the
