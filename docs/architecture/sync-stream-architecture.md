@@ -1,6 +1,6 @@
 ---
 title: "Sync Stream Architecture"
-last-updated: 2026-12-01
+last-updated: 2026-12-04
 ---
 
 # Sync Stream Architecture
@@ -55,7 +55,9 @@ absence. Metadata is re-read: its read also misses an asset that is trashed or
 outside the session library, which can change mid-pass. A membership hidden by
 an album in trash is also absent without being deleted; an album restore
 re-sends it regardless (see
-[Album Trash and Restore](#album-trash-and-restore)).
+[Album Trash and Restore](#album-trash-and-restore)). Membership reads return
+rows of assets in trash (see
+[Memberships of Assets in Trash](#memberships-of-assets-in-trash)).
 
 A skipped event carries no ack. So the client's checkpoint still moves past a
 run of repeats, the pass emits a `SyncAckV1` line — a no-op the client echoes
@@ -235,9 +237,7 @@ delivers the asset first, re-sends it.
 
 This relies on the Gumnut API hiding a trashed album's memberships from
 membership reads: a membership read while its album is in trash would
-otherwise name an album the client no longer has. Membership reads also hide
-assets in trash, so a restore does not re-send those memberships, as a first
-sync does not.
+otherwise name an album the client no longer has.
 
 The client acks only the last line of each run it applies, at most 5000 lines
 at a time. So every membership row of a restore except the last acks the event
@@ -247,6 +247,26 @@ harmless because the client inserts memberships idempotently. With no earlier
 position the held rows carry an empty cursor, which the ack endpoint does not
 store. A resume cursor inside the album was rejected: a rolled-back adapter
 would pass it to the events API as a malformed cursor.
+
+## Memberships of Assets in Trash
+
+Trashing an asset keeps its album memberships, and the Gumnut API records no
+membership events for it. Every membership read in the sync passes
+`asset_state=all`, so it also returns memberships of assets in trash, as
+Immich's own server streams them. The client already holds the asset with
+`deletedAt` set, because the asset pass reads assets in every state, and its
+album views hide the row until the asset is restored. Restoring the asset
+then needs no membership read. Emptying the trash removes the memberships
+with `album_asset_removed` events.
+
+A read that hid these rows would lose them for good: an add read while the
+asset is in trash, including on a first sync, would mark the row absent, and
+an album restored while the asset is in trash would re-send the album without
+it. Nothing re-sends either row once the asset is restored.
+
+The removal re-read in [Deletion Events](#deletion-events) chooses between
+reading a whole album and one read per pair from the album's `asset_count`.
+That count includes members in trash, so it matches what the read returns.
 
 ## Stacks (StacksV1)
 

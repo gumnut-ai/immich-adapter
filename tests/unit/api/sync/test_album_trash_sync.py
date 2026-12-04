@@ -3,7 +3,8 @@
 Trashing an album must remove it from Immich clients, which drop its
 memberships with it, so a restore must send the album and its memberships
 again. The fake feed below is cursor-aware so tests can resume a stream from
-the acks a client would have stored.
+the acks a client would have stored. It also hides memberships of assets in
+trash unless a read asks for them, as the Gumnut API does.
 """
 
 from datetime import UTC, datetime
@@ -91,11 +92,13 @@ class FakeLibrary:
         live_albums: list[AlbumResponse] | None = None,
         members: list[Mock] | None = None,
         events_page_size: int = 1000,
+        trashed_assets: set[str] | None = None,
     ):
         self.feed = feed
         self.live = {album.id: album for album in live_albums or []}
         self.members = members or []
         self.events_page_size = events_page_size
+        self.trashed_assets = trashed_assets or set()
         self.listings: list[MockPaginatedListing] = []
         self.client = create_mock_gumnut_client(create_mock_user(NOW))
         self.client.events.get.side_effect = self._events
@@ -122,11 +125,17 @@ class FakeLibrary:
         )
 
     def _album_assets(self, **kwargs: Any):
+        visible = [
+            row
+            for row in self.members
+            if kwargs.get("asset_state") == "all"
+            or row.asset_id not in self.trashed_assets
+        ]
         if "ids" in kwargs:
             return create_mock_entity_page(
-                [row for row in self.members if row.id in kwargs["ids"]]
+                [row for row in visible if row.id in kwargs["ids"]]
             )
-        rows = [row for row in self.members if row.album_id == kwargs["album_id"]]
+        rows = [row for row in visible if row.album_id == kwargs["album_id"]]
         if "asset_id" in kwargs:
             return create_mock_entity_page(
                 [row for row in rows if row.asset_id == kwargs["asset_id"]]
@@ -141,7 +150,15 @@ class FakeLibrary:
         return [
             call.kwargs["album_id"]
             for call in self.client.album_assets.list.call_args_list
-            if set(call.kwargs) == {"album_id", "limit"}
+            if "ids" not in call.kwargs and "asset_id" not in call.kwargs
+        ]
+
+    def pair_reads(self) -> list[str]:
+        """Asset IDs whose membership of one album was read."""
+        return [
+            call.kwargs["asset_id"]
+            for call in self.client.album_assets.list.call_args_list
+            if "asset_id" in call.kwargs
         ]
 
     async def sync(
@@ -557,3 +574,109 @@ class TestMembershipFeedAlbumEvents:
         kwargs = library.client.events.get.call_args.kwargs
         assert kwargs["entity_types"] == "album_asset,album"
         assert kwargs["after_cursor"] == "c0"
+
+
+class TestMembershipsOfAssetsInTrash:
+    """Trashing an asset keeps its memberships, and the client hides them
+    until the asset is restored. A read that hid them would lose them."""
+
+    @pytest.mark.anyio
+    async def test_album_restored_while_the_asset_is_in_trash(self):
+        live, trashed = _membership(1), _membership(2)
+        library = FakeLibrary(
+            [_album_event("album_restored", "r1")],
+            live_albums=[_album()],
+            members=[live, trashed],
+            trashed_assets={trashed.asset_id},
+        )
+
+        lines = await library.sync(ALL_TYPES)
+
+        assert {
+            line["data"]["assetId"]
+            for line in lines
+            if line["type"] == "AlbumToAssetV1"
+        } == {str(UUID(int=1001)), str(UUID(int=1002))}
+
+    @pytest.mark.anyio
+    async def test_first_sync_sends_a_membership_of_an_asset_in_trash(self):
+        row = _membership(1)
+        library = FakeLibrary(
+            [_album_event("album_created", "c1"), _added(row, "a1")],
+            live_albums=[_album()],
+            members=[row],
+            trashed_assets={row.asset_id},
+        )
+
+        lines = await library.sync(ALL_TYPES)
+
+        assert ("AlbumToAssetV1", "AlbumToAssetV1|a1|") in _lines(lines)
+
+    @pytest.mark.anyio
+    async def test_add_read_while_the_asset_is_in_trash(self):
+        """Added, then trashed before the next sync reads the add."""
+        row = _membership(1)
+        library = FakeLibrary(
+            [_album_event("album_created", "c0"), _added(row, "a1")],
+            members=[row],
+            trashed_assets={row.asset_id},
+        )
+
+        lines = await library.sync(
+            [SyncRequestType.AlbumToAssetsV1],
+            {SyncEntityType.AlbumToAssetV1: "c0"},
+        )
+
+        assert _lines(lines) == [
+            ("AlbumToAssetV1", "AlbumToAssetV1|a1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
+        assert lines[0]["data"]["assetId"] == str(UUID(int=1001))
+
+    @pytest.mark.anyio
+    async def test_trash_and_restore_of_an_asset_reads_no_memberships(self):
+        """Asset trash and restore record no membership events, and the
+        client kept the row, so the membership pass sends and reads nothing."""
+        asset_id = uuid_to_gumnut_asset_id(UUID(int=1001))
+        library = FakeLibrary(
+            [
+                create_mock_event("asset", asset_id, "asset_trashed", NOW, "t1"),
+                create_mock_event("asset", asset_id, "asset_restored", NOW, "r1"),
+            ],
+            members=[_membership(1)],
+        )
+
+        lines = await library.sync([SyncRequestType.AlbumToAssetsV1])
+
+        assert _types(lines) == ["SyncCompleteV1"]
+        library.client.album_assets.list.assert_not_called()
+
+    @pytest.mark.anyio
+    async def test_removal_of_a_pair_readded_while_the_asset_is_in_trash(self):
+        """The album read returns the re-added pair, so it is upserted rather
+        than deleted, with one read for the whole album."""
+        readded = _membership(1)
+        gone = [_membership(2), _membership(3)]
+        library = FakeLibrary(
+            [
+                _removed(readded, "x1"),
+                _removed(gone[0], "x2"),
+                _removed(gone[1], "x3"),
+            ],
+            live_albums=[_album()],
+            members=[readded],
+            trashed_assets={readded.asset_id},
+        )
+
+        lines = await library.sync([SyncRequestType.AlbumToAssetsV1])
+
+        assert sorted(_lines(lines)) == sorted(
+            [
+                ("AlbumToAssetV1", "AlbumToAssetV1|x1|"),
+                ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x2|"),
+                ("AlbumToAssetDeleteV1", "AlbumToAssetDeleteV1|x3|"),
+                ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+            ]
+        )
+        assert library.membership_reads() == [ALBUM_ID]
+        assert library.pair_reads() == []

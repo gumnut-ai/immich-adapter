@@ -2,6 +2,7 @@
 
 import logging
 from itertools import batched
+from typing import Final
 from uuid import UUID
 
 from gumnut import AsyncGumnut
@@ -24,6 +25,11 @@ from routers.utils.gumnut_id_conversion import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Sync membership reads include rows of assets in trash, as Immich's own server
+# streams them: the client keeps a trashed asset's memberships and hides them
+# until the asset is restored. A read that hid them would lose them for good.
+MEMBERSHIP_ASSET_STATE: Final = "all"
 
 
 class StackMemberReadInconsistent(Exception):
@@ -176,7 +182,9 @@ async def fetch_entities_map(
             result.update({entity.id: entity for entity in page.data})
 
         elif gumnut_entity_type == "album_asset":
-            page = await gumnut_client.album_assets.list(ids=chunk, limit=len(chunk))
+            page = await gumnut_client.album_assets.list(
+                ids=chunk, asset_state=MEMBERSHIP_ASSET_STATE, limit=len(chunk)
+            )
             result.update({entity.id: entity for entity in page.data})
 
         elif gumnut_entity_type == "metadata":
@@ -270,14 +278,17 @@ async def list_album_memberships(
 ) -> list[AlbumAssetResponse]:
     """Read every current membership row of one album, following all pages.
 
-    A failure propagates and leaves the event for retry, including a 404 when
-    a page's starting row disappears mid-walk: returning what was read would
-    drop the rest.
+    Like every sync membership read, this includes rows of assets in trash;
+    see ``MEMBERSHIP_ASSET_STATE``. A failure propagates and leaves the event
+    for retry, including a 404 when a page's starting row disappears mid-walk:
+    returning what was read would drop the rest.
     """
     return [
         row
         async for row in gumnut_client.album_assets.list(
-            album_id=album_id, limit=GUMNUT_API_MAX_BULK_IDS
+            album_id=album_id,
+            asset_state=MEMBERSHIP_ASSET_STATE,
+            limit=GUMNUT_API_MAX_BULK_IDS,
         )
     ]
 
@@ -295,6 +306,10 @@ async def fetch_current_album_memberships(
     assets from one album, so an album with several pairs is read whole when
     that takes fewer pages than one call per pair. A deleted album has no
     members and costs nothing further.
+
+    The page estimate uses the album's ``asset_count``, which counts members
+    in trash too, so it matches the rows a read with ``asset_state="all"``
+    walks.
     """
     by_album: dict[str, set[str]] = {}
     for album_id, asset_id in pairs:
@@ -304,7 +319,10 @@ async def fetch_current_album_memberships(
 
     async def _read_pair(album_id: str, asset_id: str) -> list[AlbumAssetResponse]:
         page = await gumnut_client.album_assets.list(
-            album_id=album_id, asset_id=asset_id, limit=1
+            album_id=album_id,
+            asset_id=asset_id,
+            asset_state=MEMBERSHIP_ASSET_STATE,
+            limit=1,
         )
         return list(page.data)
 
