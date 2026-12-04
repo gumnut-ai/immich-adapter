@@ -274,6 +274,13 @@ restore ends with an ack, so an interrupted sync does not read a bulk restore
 again. The rows use the album restore's ack hold. A plain trash and restore
 re-sends rows the client kept, which it ignores.
 
+A pass with no checkpoint, such as a first sync or one after a reset, leaves
+asset events out. It reads every membership's add against current state, and
+every restore up to the sync's bound committed before that read, so a restore
+there would find nothing new. This spares a first sync of a large library from
+paging the asset history a second time. A later pass resumes from a feed
+position, which does not depend on the event types read.
+
 ## Stacks (StacksV1)
 
 `StacksV1` uses the event cursor. The mobile timeline hides assets whose

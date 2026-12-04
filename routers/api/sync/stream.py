@@ -153,6 +153,10 @@ _CURRENT_STATE_ENTITY_TYPES: frozenset[str] = frozenset(
 # in the sync stream architecture doc.
 _REREAD_DELETE_EVENT_TYPES: frozenset[str] = frozenset({"album_trashed"})
 _MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album,asset"
+# A pass with no checkpoint reads every membership's add against current state,
+# which already reflects each restore up to the sync's bound, so it leaves out
+# asset events, the bulk of a library's feed.
+_FIRST_MEMBERSHIP_FEED_ENTITY_TYPES = "album_asset,album"
 
 # Skipped repeats that may go unacked before a page ends with a SyncAckV1
 # line. A larger value re-reads more after an interrupted sync; a smaller one
@@ -432,9 +436,12 @@ async def _stream_entity_type(
     # never a page's next_cursor, which carries that read's bound.
     prev_cursor = last_cursor
     membership_pass = gumnut_entity_type == "album_asset"
-    feed_entity_types = (
-        _MEMBERSHIP_FEED_ENTITY_TYPES if membership_pass else gumnut_entity_type
-    )
+    if not membership_pass:
+        feed_entity_types = gumnut_entity_type
+    elif last_cursor is None:
+        feed_entity_types = _FIRST_MEMBERSHIP_FEED_ENTITY_TYPES
+    else:
+        feed_entity_types = _MEMBERSHIP_FEED_ENTITY_TYPES
     # Buffered trash deletes by entity ID, dropped if a later upsert in this
     # pass finds the entity live again.
     buffered_trash_deletes: dict[str, list[tuple[str, SyncEntityType]]] = defaultdict(

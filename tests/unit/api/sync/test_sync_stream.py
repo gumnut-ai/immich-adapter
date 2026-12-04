@@ -1867,7 +1867,7 @@ class TestSyncBound:
         assert "as_of" not in first.kwargs
         assert first.kwargs["entity_types"] == "asset"
         assert second.kwargs["as_of"] == MOCK_AS_OF
-        assert second.kwargs["entity_types"] == "album_asset,album,asset"
+        assert second.kwargs["entity_types"] == "album_asset,album"
 
 
 class TestStreamEntityTypePagination:

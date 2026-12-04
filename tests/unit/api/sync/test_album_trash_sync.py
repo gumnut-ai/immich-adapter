@@ -843,3 +843,57 @@ class TestAssetRestore:
             ("SyncAckV1", "AlbumToAssetV1|u1|"),
             ("SyncCompleteV1", "SyncCompleteV1|complete|"),
         ]
+
+    @pytest.mark.anyio
+    async def test_a_pass_with_no_checkpoint_leaves_asset_events_out(self):
+        """Every add is read against current state, which includes each
+        restore up to the bound, so the restores would add nothing."""
+        row = _membership(1)
+        library = FakeLibrary(
+            [
+                _added(row, "a1"),
+                _asset_event("asset_trashed", "t1", ASSET_ID),
+                _asset_event("asset_restored", "r1", ASSET_ID),
+            ],
+            members=[row],
+        )
+
+        lines = await library.sync(MEMBERSHIPS)
+
+        assert _lines(lines) == [
+            ("AlbumToAssetV1", "AlbumToAssetV1|a1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
+        kwargs = library.client.events.get.call_args.kwargs
+        assert kwargs["entity_types"] == "album_asset,album"
+        assert library.asset_membership_reads() == []
+
+    @pytest.mark.anyio
+    async def test_restore_after_a_first_sync_read_in_trash_resends(self):
+        """A first sync reads the add while the asset is in trash and acks a
+        later album event; the restore after it sends the row."""
+        row = _membership(1)
+        library = FakeLibrary(
+            [
+                _album_event("album_created", "c0"),
+                _added(row, "a1"),
+                _asset_event("asset_trashed", "t1", ASSET_ID),
+                _album_event("album_updated", "u1"),
+            ],
+            members=[row],
+        )
+        library.trashed_assets.add(ASSET_ID)
+        first = await library.sync(MEMBERSHIPS)
+        assert _lines(first) == [
+            ("SyncAckV1", "AlbumToAssetV1|u1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
+
+        library.trashed_assets.clear()
+        library.feed.append(_asset_event("asset_restored", "r1", ASSET_ID))
+        second = await library.sync(MEMBERSHIPS, _stored_checkpoints(first))
+
+        assert _lines(second) == [
+            ("AlbumToAssetV1", "AlbumToAssetV1|r1|"),
+            ("SyncCompleteV1", "SyncCompleteV1|complete|"),
+        ]
