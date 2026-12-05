@@ -1,6 +1,6 @@
 ---
 title: "Feature Compatibility"
-last-updated: 2026-10-16
+last-updated: 2026-12-05
 ---
 
 # Feature Compatibility
@@ -59,6 +59,8 @@ and user management, unsupported notification and job/queue infrastructure, and
 plugins/workflows. Duplicate
 detection follows Gumnut's different product approach. The calendar heatmap is
 a benign empty compatibility read.
+Profile image uploads return an explicit error so clients can keep the current
+avatar.
 
 Some legacy mutation stubs still return compatibility success without durable
 storage. That response keeps a client usable; it does not make the feature
