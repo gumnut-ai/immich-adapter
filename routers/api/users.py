@@ -2,7 +2,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from gumnut import AsyncGumnut
 
 from routers.api.constants import DEFAULT_DOWNLOAD_ARCHIVE_SIZE, STUB_LICENSE_KEY
@@ -13,7 +13,6 @@ from routers.immich_models import (
     CalendarHeatmapType,
     CastResponse,
     CreateProfileImageDto,
-    CreateProfileImageResponseDto,
     DownloadResponse,
     EmailNotificationsResponse,
     FoldersResponse,
@@ -213,29 +212,25 @@ async def get_my_calendar_heatmap(
 
 @router.post(
     "/profile-image",
-    status_code=201,
+    status_code=status.HTTP_400_BAD_REQUEST,
+    response_description="Profile image uploads are not supported.",
+    dependencies=[Depends(get_current_user_id)],
     openapi_extra={
         "requestBody": {
+            "required": True,
             "content": {
                 "multipart/form-data": {
-                    "schema": {"$ref": "#/components/schemas/CreateProfileImageDto"}
+                    "schema": CreateProfileImageDto.model_json_schema()
                 }
-            }
+            },
         }
     },
 )
-async def create_profile_image(
-    request: CreateProfileImageDto,
-    current_user_id: UUID = Depends(get_current_user_id),
-) -> CreateProfileImageResponseDto:
-    """
-    Upload profile image.
-    This is a stub implementation that returns fake updated user data.
-    """
-    return CreateProfileImageResponseDto(
-        profileChangedAt=datetime.now(tz=UTC),
-        profileImagePath="path/to/new/profile/image.jpg",
-        userId=current_user_id,
+async def create_profile_image() -> None:
+    """Reject the unsupported upload without reading the image body."""
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Profile image uploads are not supported.",
     )
 
 
