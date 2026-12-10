@@ -44,6 +44,7 @@ ALL_TYPES = [*ALBUM_TYPES, SyncRequestType.AlbumToAssetsV1]
 
 def _album(album_id: str = ALBUM_ID) -> AlbumResponse:
     return AlbumResponse(
+        role="owner",
         id=album_id,
         name="Example Album",
         description="",
