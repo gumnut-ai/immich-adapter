@@ -234,6 +234,7 @@ def create_face_response(asset_id: str, face_data: dict) -> FaceResponse:
 def create_album_response(album_data: dict) -> AlbumResponse:
     """Create an AlbumResponse from test data."""
     return AlbumResponse(
+        role="owner",
         id=album_data["id"],
         name=album_data["name"],
         asset_count=album_data["asset_count"],

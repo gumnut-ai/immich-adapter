@@ -198,6 +198,7 @@ def create_mock_album_data(
 ) -> AlbumResponse:
     """Create album data for entity fetch using a real AlbumResponse instance."""
     return AlbumResponse(
+        role="owner",
         id=uuid_to_gumnut_album_id(TEST_UUID),
         name="Test Album",
         description="Test Description",

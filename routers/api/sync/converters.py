@@ -303,7 +303,7 @@ def gumnut_person_to_sync_person_v1(
     return SyncPersonV1(
         id=safe_uuid_from_person_id(person.id),
         createdAt=person.created_at,
-        isFavorite=person.is_favorite,
+        isFavorite=person.is_favorite is True,
         isHidden=person.is_hidden,
         name=person.name or "",
         ownerId=owner_id,
