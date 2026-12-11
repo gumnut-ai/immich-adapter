@@ -95,6 +95,18 @@ def _before_send_log(log: Any, _hint: Hint) -> Any:
     """Scrub signed-CDN credentials, filenames and session tokens from a log's
     body and attributes. A message that formats an `httpx.HTTPStatusError`
     quotes the full signed request URL."""
+    attributes = log.get("attributes", {})
+    path = attributes.get("sentry.message.parameter.2")
+    if (
+        log.get("severity_text") == "info"
+        and attributes.get("logger.name") == "uvicorn.access"
+        and attributes.get("sentry.message.template") == '%s - "%s %s HTTP/%s" %d'
+        and attributes.get("sentry.message.parameter.1") == "GET"
+        and attributes.get("sentry.message.parameter.4") == 200
+        and isinstance(path, str)
+        and path.partition("?")[0] == "/api/server/ping"
+    ):
+        return None
     try:
         return redact_session_tokens(redact_sensitive_cdn_values(log))
     except Exception:
