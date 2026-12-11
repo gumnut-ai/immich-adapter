@@ -1,6 +1,6 @@
 ---
 title: Logging
-last-updated: 2026-11-10
+last-updated: 2026-12-11
 ---
 
 # Logging
@@ -19,6 +19,13 @@ Never log signed CDN URLs: their query strings are bearer credentials. Use the
 `httpx.HTTPStatusError`, whose message quotes the full request URL. The Sentry
 log hook redacts these values as a backstop, but stdout logs keep the message
 as written.
+
+## Successful health checks
+
+The Sentry log export hook in `config/sentry.py` omits INFO access records for
+successful `GET /api/server/ping` requests, including query strings. Console
+logging is unchanged. Non-200 responses, other methods, other routes and
+higher-severity records remain available in Sentry.
 
 ## Session tokens
 
@@ -54,3 +61,4 @@ When a request degrades by skipping some of N items (a stack the timeline can't 
 When the degradation swallows an exception, one field naming the cause belongs on the record too — a count cannot separate an expired token from throttling from an outage, and for a path the route-level guard never sees, this record is the only signal there is.
 
 **Reserved `extra` keys**: Python's `LogRecord` has reserved attributes (`filename`, `module`, `name`, `msg`, `args`, `levelname`, `pathname`, `lineno`, etc.). Using these as `extra` keys causes a `KeyError` at runtime. Use prefixed names instead (e.g., `upload_filename` instead of `filename`).
+
