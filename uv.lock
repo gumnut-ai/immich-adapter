@@ -350,7 +350,7 @@ wheels = [
 
 [[package]]
 name = "gumnut-sdk"
-version = "0.196.0"
+version = "0.197.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -360,9 +360,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/1e/3175d5cc83526d4b1dd5e7b07a6c7dc307b3336558bb55f8406717dcd6c5/gumnut_sdk-0.196.0.tar.gz", hash = "sha256:3cb334f22fb7f9e694e708f9bd8d725f7411c56e77ace5a18614877099874504", size = 228214, upload-time = "2026-12-10T04:41:03.437Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/3b/1682b8c4a46c619e4012b005edb842ef2b40bf0036fd4e591f2750190be0/gumnut_sdk-0.197.0.tar.gz", hash = "sha256:81ea45def2596923139a224f946fe5e86df7f4f4559febb1a2d8af014e43c133", size = 228554, upload-time = "2026-12-14T01:09:22.628Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/95/203453f2e94e0cca1c6909a8f325489d492c6a6de6d70b039e32ebc1d36b/gumnut_sdk-0.196.0-py3-none-any.whl", hash = "sha256:6cb2ec49beb633451a0a1a4689e97cf3cdf80da266448bd365f069ed2d08c04f", size = 295451, upload-time = "2026-12-10T04:41:01.857Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/98/6271568662bf979be95a164d7b96e7fa184aac32b5a26c11e6bec0fd7e03/gumnut_sdk-0.197.0-py3-none-any.whl", hash = "sha256:bb6998b1582e27edbbd3823c6b602cf526c668b584bd6dea720d363515cd83b2", size = 295681, upload-time = "2026-12-14T01:09:20.856Z" },
 ]
 
 [[package]]
