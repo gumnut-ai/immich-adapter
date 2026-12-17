@@ -112,8 +112,9 @@ and manual Immich uploads of those same bytes to the original library fail.
   send the entire file before the server rejects it with HTTP 409. Retries can
   consume bandwidth. To stop repeated attempts, exclude the file's album from
   backup if appropriate for the other files in it. To deliberately add the
-  original again, select it in Gumnut web or mobile and upload to the intended
-  library. Let Immich sync afterward. Check that you can open the cloud copy
+  original again, open the intended library in the Gumnut web app. On
+  **Photos**, open **⋯** and choose **Upload to [library name]…** to select
+  the original file. Let Immich sync afterward. Check that you can open the cloud copy
   before using Free Up Space, especially if the phone has been offline.
 - **"Certificate not trusted" or connection refused**: Verify the certificate is installed _and_ trusted on the device (on iOS, both steps — install and enable trust — are required)
 - **"Hostname mismatch"**: The IP in the server URL must match the SAN in the certificate. Regenerate the cert if your IP has changed
