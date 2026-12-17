@@ -350,7 +350,7 @@ wheels = [
 
 [[package]]
 name = "gumnut-sdk"
-version = "0.197.0"
+version = "0.199.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -360,9 +360,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1f/3b/1682b8c4a46c619e4012b005edb842ef2b40bf0036fd4e591f2750190be0/gumnut_sdk-0.197.0.tar.gz", hash = "sha256:81ea45def2596923139a224f946fe5e86df7f4f4559febb1a2d8af014e43c133", size = 228554, upload-time = "2026-12-14T01:09:22.628Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/b6/883f9db6261b73df69fc88a9422a75c2b3fd4a09db4718934dae2fc532c3/gumnut_sdk-0.199.0.tar.gz", hash = "sha256:f113a11cce70b64b9872682e7f21925c840fb2a50214e5554b4df13a466b59ef", size = 230335, upload-time = "2026-12-17T15:27:43.574Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/98/6271568662bf979be95a164d7b96e7fa184aac32b5a26c11e6bec0fd7e03/gumnut_sdk-0.197.0-py3-none-any.whl", hash = "sha256:bb6998b1582e27edbbd3823c6b602cf526c668b584bd6dea720d363515cd83b2", size = 295681, upload-time = "2026-12-14T01:09:20.856Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/a5/8aef0552ec2d086089c2ec2e7dd75b098334ad321ce6801ee698a0dfdd92/gumnut_sdk-0.199.0-py3-none-any.whl", hash = "sha256:7f5de4b704712e18de40472337ac41d34c51228f629a6bb5301a0a9f8cde2195", size = 296744, upload-time = "2026-12-17T15:27:42.15Z" },
 ]
 
 [[package]]
@@ -467,7 +467,7 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.140.0" },
-    { name = "gumnut-sdk", specifier = ">=0.194.0" },
+    { name = "gumnut-sdk", specifier = ">=0.199.0" },
     { name = "pillow", specifier = ">=11" },
     { name = "pillow-heif", specifier = ">=1.7.0" },
     { name = "pydantic-settings", specifier = ">=2.10.1" },

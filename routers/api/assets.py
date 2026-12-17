@@ -782,6 +782,7 @@ async def _upload_buffered(
                     file_created_at=file_created_at,
                     file_modified_at=file_modified_at,
                     library_id=library_id,
+                    respect_exclusions=True,
                 )
 
             gumnut_asset = await raw_response.parse()

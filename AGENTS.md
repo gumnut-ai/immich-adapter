@@ -60,7 +60,7 @@ The sections below follow that order, with design docs split by their `status:` 
 
 | Topic | Document | Consult when... |
 |-------|----------|-----------------|
-| Adapter architecture | `docs/architecture/adapter-architecture.md` | Adapter boundary, request and data translation, persistence/custody routing, timeline stack collapse, trash, sync/realtime routing, Sentry request observability, and failure behavior |
+| Adapter architecture | `docs/architecture/adapter-architecture.md` | Adapter boundary, request and data translation, asset exclusions, persistence/custody routing, timeline stack collapse, trash, sync/realtime routing, Sentry request observability, and failure behavior |
 | Sync stream architecture | `docs/architecture/sync-stream-architecture.md` | Sync stream event processing, FK ordering, event classification, face/album handling, adding new sync type versions |
 | WebSocket implementation | `docs/architecture/websocket-implementation.md` | WebSocket connections, real-time sync, event handling |
 | Session & checkpoint implementation | `docs/architecture/session-checkpoint-implementation.md` | Credential custody, epoch isolation, reset/recovery, and session lifecycle |
@@ -101,9 +101,9 @@ The sections below follow that order, with design docs split by their `status:` 
 | Topic | Document | Consult when... |
 |-------|----------|-----------------|
 | Running with Immich Web | `docs/guides/running-with-immich-web.md` | Setting up the full local stack (Immich web + adapter + the Gumnut API + Clerk OAuth) |
-| Running with Immich Mobile | `docs/guides/running-with-immich-mobile.md` | Self-signed certs, HTTPS setup, connecting the Immich mobile app |
+| Running with Immich Mobile | `docs/guides/running-with-immich-mobile.md` | Self-signed certs, HTTPS setup, connecting the Immich mobile app, backup errors and Android deletion safety |
 | Production API smoke testing | `docs/guides/production-smoke-testing.md` | Provisioning and activating headless checks, rotating credentials, handling alerts, and auditing cadence |
-| Importing with immich-go | `docs/guides/importing-with-immich-go.md` | Bulk-importing a library with the immich-go CLI, `x-api-key` auth via a Gumnut API key |
+| Importing with immich-go | `docs/guides/importing-with-immich-go.md` | Bulk-importing a library with the immich-go CLI, `x-api-key` auth via a Gumnut API key, import errors |
 | Upgrading the Immich version | `docs/guides/upgrading-immich-version.md` | Evaluating a new Immich release or RC: spec diff, endpoint changes, SDK support, the pin bump, web extraction, and feature classification |
 
 ## Active Design Docs

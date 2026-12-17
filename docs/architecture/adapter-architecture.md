@@ -1,6 +1,6 @@
 ---
 title: "Immich Adapter Architecture"
-last-updated: 2026-12-02
+last-updated: 2026-12-17
 ---
 
 # Immich Adapter Architecture
@@ -263,6 +263,22 @@ threshold is zero or a valid `Content-Length` exceeds it. With a nonzero
 threshold, missing or invalid lengths, including incoming chunked transfers,
 use the buffered path; this preserves multipart handling that needs a seekable
 upload file.
+
+Every upload forwarded to the Gumnut API requests `respect_exclusions=true`.
+Immich requests do not reliably distinguish automatic backups from manual
+selections, so this applies to both, including retries and third-party tools.
+When the original matches an asset exclusion in the destination library,
+the API can reject it at finalization with HTTP 409. The adapter reports a
+failed upload without an asset ID or success event. A retry must preserve the
+same protection.
+
+The SHA-1 bulk check only identifies duplicates with an existing asset ID.
+An asset exclusion has no such ID. Inventing a match could lead a client to
+discard the only copy during cleanup. To skip transfers, an upstream client
+would need to check original SHA-256 digests against the destination library
+before queueing, persist a separate skipped state, keep skipped files out of
+cleanup and recheck after library changes. The server must still enforce asset
+exclusions at upload time in case a removal races the check.
 
 Both paths cap the number and size of non-file fields, with limits in
 `services/streaming_form_parser.py`; the streaming path also caps their total.
