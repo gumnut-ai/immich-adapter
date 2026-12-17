@@ -105,7 +105,12 @@ class TestBulkUploadCheck:
         assert all(item.action == AssetUploadAction.accept for item in result.results)
         assert result.results[0].id == "asset1"
         assert result.results[1].id == "asset2"
-        mock_client.assets.check_existence.assert_called_once()
+        mock_client.assets.check_existence.assert_awaited_once_with(
+            checksum_sha1s=[
+                base64.b64encode(bytes.fromhex(value)).decode("ascii")
+                for value in (checksum1, checksum2)
+            ]
+        )
 
     @pytest.mark.anyio
     async def test_bulk_upload_check_with_duplicates(self, sample_uuid):

@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Mobile"
-last-updated: 2026-11-30
+last-updated: 2026-12-17
 ---
 
 # Running with Immich Mobile
@@ -91,16 +91,51 @@ The file you need is `rootCA.pem` in that directory.
 
 ## 5. Connect the Immich mobile app
 
+**On Android, leave Sync remote deletions off** if your Immich version offers
+it under Advanced settings. With permission to manage media, Immich can move
+matching phone files to Trash when it sees a remote deletion. Moving a photo
+out of a Gumnut library looks like a deletion to that library's sync session.
+Server upload checks cannot protect a file from deletion on the phone.
+
 1. Open the Immich app
 2. Set the server URL to `https://192.168.1.100:3001` (your machine's IP)
 3. Log in — the app will redirect to Clerk for OAuth, then back to the app
 
+Before enabling backup, keep a separate copy of any irreplaceable originals.
+Immich may still show a local photo after you move it to another library or
+permanently delete it from Gumnut. If an asset exclusion applies, automatic
+and manual Immich uploads of those same bytes to the original library fail.
+
 ## Troubleshooting
 
+- **A removed photo keeps uploading or shows a backup error.** Immich can
+  send the entire file before the server rejects it with HTTP 409. Retries can
+  consume bandwidth. To stop repeated attempts, exclude the file's album from
+  backup if appropriate for the other files in it. To deliberately add the
+  original again, open the intended library in the Gumnut web app. On
+  **Photos**, open **⋯** and choose **Upload to [library name]…** to select
+  the original file. Let Immich sync afterward. Check that you can open the cloud copy
+  before using Free Up Space, especially if the phone has been offline.
 - **"Certificate not trusted" or connection refused**: Verify the certificate is installed _and_ trusted on the device (on iOS, both steps — install and enable trust — are required)
 - **"Hostname mismatch"**: The IP in the server URL must match the SAN in the certificate. Regenerate the cert if your IP has changed
 - **OAuth callback fails**: Ensure `OAUTH_MOBILE_REDIRECT_URI` is set correctly in your `.env` (default: `app.immich:///oauth-callback`)
 - **Can't reach server**: Ensure your mobile device and dev machine are on the same network, and that no firewall is blocking port 3001
+
+## Checking backup safety on Android
+
+Use a test library and disposable files with independent copies. On builds
+that offer [Sync remote deletions](https://github.com/immich-app/immich/blob/v3.4.2/mobile/lib/widgets/settings/advanced_settings.dart#L76-L89),
+test first with it off. Then try enabling it and deny the request to manage
+media. Verify the setting remains off. In each case, move one backed-up photo
+to another library and permanently delete a second one from Gumnut. Sync and
+verify both phone files remain readable and outside Trash. Check Free Up Space
+before and after sync without confirming deletion.
+
+With fresh test files, repeat with permission granted and the setting enabled
+only on an isolated test device. Record any files moved to phone Trash, then
+turn the setting off again. For surviving excluded files, check automatic and
+manual uploads, retry counts and bytes transferred. Verify the source library
+stays unchanged and an unrelated new photo finishes backing up.
 
 ## Monitoring Traffic
 

@@ -250,6 +250,7 @@ class StreamingUploadPipeline:
         try:
             response = _get_streaming_http_client().post(
                 f"{self._api_base_url}/api/assets",
+                params={"respect_exclusions": "true"},
                 headers={"Authorization": f"Bearer {self._jwt_token}"},
                 files={
                     "asset_data": (
