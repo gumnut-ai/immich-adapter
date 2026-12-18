@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Mobile"
-last-updated: 2026-12-17
+last-updated: 2026-12-18
 ---
 
 # Running with Immich Mobile
@@ -91,31 +91,28 @@ The file you need is `rootCA.pem` in that directory.
 
 ## 5. Connect the Immich mobile app
 
-**On Android, leave Sync remote deletions off** if your Immich version offers
-it under Advanced settings. With permission to manage media, Immich can move
-matching phone files to Trash when it sees a remote deletion. Moving a photo
-out of a Gumnut library looks like a deletion to that library's sync session.
-Server upload checks cannot protect a file from deletion on the phone.
+**On Android, leave Sync remote deletions off if you want to keep phone
+originals.** With media management permission, this experimental option
+under **App settings → Advanced** can move matching phone files to Android
+Trash when you trash or permanently delete a photo in Gumnut. Moving it to
+another library also looks like a deletion to the original library’s sync
+session. Turning this on later may miss deletions already processed.
 
 1. Open the Immich app
 2. Set the server URL to `https://192.168.1.100:3001` (your machine's IP)
 3. Log in — the app will redirect to Clerk for OAuth, then back to the app
 
 Before enabling backup, keep a separate copy of any irreplaceable originals.
-Immich may still show a local photo after you move it to another library or
-permanently delete it from Gumnut. If an asset exclusion applies, automatic
-and manual Immich uploads of those same bytes to the original library fail.
+If a photo remains in a selected backup album on any phone, Immich can
+upload it again after you permanently delete it or move it to another
+library. The photo then reappears in the original library for everyone.
 
 ## Troubleshooting
 
-- **A removed photo keeps uploading or shows a backup error.** Immich can
-  send the entire file before the server rejects it with HTTP 409. Retries can
-  consume bandwidth. To stop repeated attempts, exclude the file's album from
-  backup if appropriate for the other files in it. To deliberately add the
-  original again, open the intended library in the Gumnut web app. On
-  **Photos**, open **⋯** and choose **Upload to [library name]…** to select
-  the original file. Let Immich sync afterward. Check that you can open the cloud copy
-  before using Free Up Space, especially if the phone has been offline.
+- **A removed photo came back.** Check the backup albums on every phone
+  connected to that library. Keep files you want to retain only on your
+  phone outside those albums. Excluding an album skips its other files too.
+  Before using Free Up Space, sync and verify you can open the cloud copy.
 - **"Certificate not trusted" or connection refused**: Verify the certificate is installed _and_ trusted on the device (on iOS, both steps — install and enable trust — are required)
 - **"Hostname mismatch"**: The IP in the server URL must match the SAN in the certificate. Regenerate the cert if your IP has changed
 - **OAuth callback fails**: Ensure `OAUTH_MOBILE_REDIRECT_URI` is set correctly in your `.env` (default: `app.immich:///oauth-callback`)
@@ -133,9 +130,10 @@ before and after sync without confirming deletion.
 
 With fresh test files, repeat with permission granted and the setting enabled
 only on an isolated test device. Record any files moved to phone Trash, then
-turn the setting off again. For surviving excluded files, check automatic and
-manual uploads, retry counts and bytes transferred. Verify the source library
-stays unchanged and an unrelated new photo finishes backing up.
+turn the setting off again. For surviving files, try automatic and manual
+uploads. Check that returning a file creates one real copy in the original
+library, repeating the upload reports a duplicate, and a new photo can
+still finish backing up.
 
 ## Monitoring Traffic
 

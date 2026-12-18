@@ -1,6 +1,6 @@
 ---
 title: "Importing with immich-go"
-last-updated: 2026-12-17
+last-updated: 2026-12-18
 ---
 
 # Importing with immich-go
@@ -82,11 +82,9 @@ For a `upload from-folder` run, immich-go:
 
 ## Troubleshooting
 
-- **409 after moving or permanently deleting a file.** An asset exclusion can
-  prevent the same original from returning to that library. Retrying the
-  import may transfer the bytes again. To add the file back deliberately,
-  open the intended library in the Gumnut web app. On **Photos**, open **⋯**
-  and choose **Upload to [library name]…** to select the original file.
+- **A removed file came back.** Repeating an import can add a file back to
+  the original library after a permanent deletion or a move to another
+  library. Leave it out of the import to keep it out of that library.
 - **401 on every call after the ping succeeds**: the `x-api-key` value isn't a
   valid Gumnut API key, or it lacks write scope. The unauthenticated ping/version
   endpoints answer without a key, so a bad key first surfaces at `GET /api/users/me`.
