@@ -1,6 +1,6 @@
 ---
 title: "Immich WebSocket Events Reference"
-last-updated: 2026-11-15
+last-updated: 2026-12-19
 ---
 
 # Immich WebSocket Events Reference
@@ -15,7 +15,7 @@ Client columns report registered handlers in both pinned upstream clients
 
 | Event | Trigger | Payload | Web Client | Mobile Client |
 |-------|---------|---------|------------|---------------|
-| `on_upload_success` | Images: upload write completes; videos: deferred emit to wait for still-image variants | `AssetResponseDto` | Timeline/viewer listeners | Not used |
+| `on_upload_success` | Images: upload write completes; videos: background emit after a fixed delay to allow still-image variants to appear; readiness is not checked | `AssetResponseDto` | Timeline/viewer listeners | Not used |
 | `AssetUploadReadyV1` | Emitted alongside `on_upload_success` with the same image/video timing split | `SyncAssetV1` + `SyncAssetExifV1` | Not used | Batched sync |
 | `AssetEditReadyV2` | Edit-route write commits (PUT and DELETE on `/api/assets/{id}/edits`) | `SyncAssetV2` + `SyncAssetEditV1[]` | Editor apply/remove wait | Upserts asset + edit rows |
 | `on_asset_delete` | Asset permanently deleted | `assetId: string` | Global listener | Listener |
