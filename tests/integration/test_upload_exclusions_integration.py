@@ -23,32 +23,28 @@ from tests.conftest import MOBILE_UPLOAD_FIELDS
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("threshold", [0, 100_000], ids=["streaming", "buffered"])
-async def test_upload_retries_and_next_file(
+async def test_immich_uploads_use_ordinary_creation_and_deduplication(
     threshold: int, mock_current_user: UserResponseDto
 ) -> None:
     asset_id = uuid4()
-    created = {"id": uuid_to_gumnut_asset_id(asset_id)}
+    original = {"id": uuid_to_gumnut_asset_id(asset_id)}
+    uploaded = False
     uploads: list[httpx.Request] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
+        nonlocal uploaded
         if request.method == "GET":  # Streaming fetches metadata after creation.
-            return httpx.Response(200, json=created)
+            return httpx.Response(200, json=original)
         uploads.append(request)
-        if threshold and len(uploads) == 1:
+        if threshold and len(uploads) == 2:
             # A transient failure exercises the buffered SDK's own retry.
             return httpx.Response(503, headers={"retry-after-ms": "1"})
-        if b"removed-original" in request.content:
-            return httpx.Response(
-                409,
-                headers={"x-should-retry": "false"},
-                json={
-                    "code": "backup_excluded",
-                    "detail": "This file is excluded from backup in this library",
-                },
-            )
         if b"permission-denied" in request.content:
             return httpx.Response(403, json={"detail": "Forbidden"})
-        return httpx.Response(201, json=created)
+        if uploaded:
+            return httpx.Response(200, json=original)
+        uploaded = True
+        return httpx.Response(201, json=original)
 
     app = FastAPI()
     configure_exception_handlers(app)
@@ -89,28 +85,26 @@ async def test_upload_retries_and_next_file(
 
             async def upload(data: bytes) -> httpx.Response:
                 return await client.post(
-                    "/api/assets?respect_exclusions=false",
+                    "/api/assets",
                     data=dict(MOBILE_UPLOAD_FIELDS),
                     files={"assetData": ("photo.jpg", data, "image/jpeg")},
                 )
 
-            # A fresh client attempt must fail just like the first one.
-            for _ in range(2):
-                response = await upload(b"removed-original")
-                assert response.status_code == 409
-                assert set(response.json()) == {"error", "message", "statusCode"}
-                assert response.json()["message"] != "Quota has been exceeded!"
             assert (await upload(b"permission-denied")).status_code == 403
             emit.assert_not_awaited()
 
-            response = await upload(b"unrelated-original")
+            response = await upload(b"removed-original")
             assert response.status_code == 201
             assert response.json() == {"id": str(asset_id), "status": "created"}
+
+            response = await upload(b"removed-original")
+            assert response.status_code == 200
+            assert response.json() == {"id": str(asset_id), "status": "duplicate"}
             emit.assert_awaited_once()
 
-    assert get_streaming.call_count == (0 if threshold else 4)
-    assert len(uploads) == (5 if threshold else 4)
+    assert get_streaming.call_count == (0 if threshold else 3)
+    assert len(uploads) == (4 if threshold else 3)
     for request in uploads:
         assert request.url.path == "/api/assets"
-        assert request.url.params.get_list("respect_exclusions") == ["true"]
+        assert "respect_exclusions" not in request.url.params
         assert b"lib_bound" in request.content

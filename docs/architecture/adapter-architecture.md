@@ -1,6 +1,6 @@
 ---
 title: "Immich Adapter Architecture"
-last-updated: 2026-12-17
+last-updated: 2026-12-18
 ---
 
 # Immich Adapter Architecture
@@ -264,21 +264,18 @@ threshold, missing or invalid lengths, including incoming chunked transfers,
 use the buffered path; this preserves multipart handling that needs a seekable
 upload file.
 
-Every upload forwarded to the Gumnut API requests `respect_exclusions=true`.
-Immich requests do not reliably distinguish automatic backups from manual
-selections, so this applies to both, including retries and third-party tools.
-When the original matches an asset exclusion in the destination library,
-the API can reject it at finalization with HTTP 409. The adapter reports a
-failed upload without an asset ID or success event. A retry must preserve the
-same protection.
+Both upload paths use the Gumnut API’s ordinary upload behavior, including
+on retry. They omit `respect_exclusions`. Stock Immich backs up files from
+selected albums when the phone has no matching remote asset. Rejecting a
+removed file leaves it eligible for repeated transfers and backup errors.
+Immich requests do not reliably distinguish automatic and manual uploads.
 
-The SHA-1 bulk check only identifies duplicates with an existing asset ID.
-An asset exclusion has no such ID. Inventing a match could lead a client to
-discard the only copy during cleanup. To skip transfers, an upstream client
-would need to check original SHA-256 digests against the destination library
-before queueing, persist a separate skipped state, keep skipped files out of
-cleanup and recheck after library changes. The server must still enforce asset
-exclusions at upload time in case a removal races the check.
+An authorized upload can therefore add a permanently deleted or moved
+original back to the source library. A successful creation clears that
+library’s asset exclusion for everyone. The destination copy of a moved
+asset stays in place. The SHA-1 bulk check reports duplicates only for
+existing assets. A made-up remote match could cause Free Up Space to
+remove the only copy on the phone.
 
 Both paths cap the number and size of non-file fields, with limits in
 `services/streaming_form_parser.py`; the streaming path also caps their total.
