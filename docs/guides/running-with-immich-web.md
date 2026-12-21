@@ -58,7 +58,8 @@ To try a different Immich image, enter its tag when prompted. This replaces
 any static files from the previous extraction.
 
 ```bash
-read -r -p 'Immich image tag: ' immich_tag
+printf 'Immich image tag: '
+IFS= read -r immich_tag
 ./scripts/extract-immich-web.py -f -t "${immich_tag:?Enter an Immich image tag}" ./static
 ```
 
