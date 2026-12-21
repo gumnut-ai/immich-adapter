@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Web"
-last-updated: 2026-09-27
+last-updated: 2026-12-21
 ---
 
 # Running with Immich Web
@@ -52,7 +52,15 @@ Other useful options:
 
 ```bash
 ./scripts/extract-immich-web.py -f -s ./static   # Skip pull if image already exists locally
-./scripts/extract-immich-web.py -t v2.5.6 ./static  # Use a specific tag instead of .immich-container-tag
+```
+
+To try a different Immich image, enter its tag when prompted. This replaces
+any static files from the previous extraction.
+
+```bash
+printf 'Immich image tag: '
+IFS= read -r immich_tag
+./scripts/extract-immich-web.py -f -t "${immich_tag:?Enter an Immich image tag}" ./static
 ```
 
 ### Verify the setup
