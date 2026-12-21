@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Web"
-last-updated: 2026-09-27
+last-updated: 2026-12-21
 ---
 
 # Running with Immich Web
@@ -52,7 +52,8 @@ Other useful options:
 
 ```bash
 ./scripts/extract-immich-web.py -f -s ./static   # Skip pull if image already exists locally
-./scripts/extract-immich-web.py -t v2.5.6 ./static  # Use a specific tag instead of .immich-container-tag
+./scripts/extract-immich-web.py \
+  -t "$(cat .immich-container-tag)" ./static  # Pass the pinned tag explicitly
 ```
 
 ### Verify the setup
