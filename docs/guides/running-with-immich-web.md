@@ -52,8 +52,14 @@ Other useful options:
 
 ```bash
 ./scripts/extract-immich-web.py -f -s ./static   # Skip pull if image already exists locally
-./scripts/extract-immich-web.py \
-  -t "$(cat .immich-container-tag)" ./static  # Pass the pinned tag explicitly
+```
+
+To try a different Immich image, enter its tag when prompted. This replaces
+any static files from the previous extraction.
+
+```bash
+read -r -p 'Immich image tag: ' immich_tag
+./scripts/extract-immich-web.py -f -t "${immich_tag:?Enter an Immich image tag}" ./static
 ```
 
 ### Verify the setup
