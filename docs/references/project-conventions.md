@@ -1,9 +1,21 @@
 ---
 title: "Project Conventions"
-last-updated: 2026-10-01
+last-updated: 2026-12-22
 ---
 
 # Project Conventions
+
+## Local setup
+
+Use the [pinned uv version](../../AGENTS.md#uv-setup-for-agents) and run
+`uv sync`. If `.env` is missing, copy `.env.example`. Generate a Fernet key
+for an unset `SESSION_ENCRYPTION_KEY` with
+`uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+Keep the key private and stable across restarts so existing sessions remain readable.
+
+Startup checks Redis at `REDIS_URL`. Ensure Redis is running and the Gumnut API
+is reachable at `GUMNUT_API_BASE_URL`. See `.env.example` for development defaults.
+Start the adapter with `uv run fastapi dev --port 3001`.
 
 ## Python Style Guide
 
