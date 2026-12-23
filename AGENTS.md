@@ -6,8 +6,9 @@ PR bodies so readers can follow them without private links or ticket IDs.
 Use the public name **Gumnut API** (`api.gumnut.ai`) throughout.
 
 Replace personal data in captured examples, including restored material,
-with placeholders for names, email addresses and LAN IPs. Retain only the
-technical fields needed to explain the example.
+using `Example User`, `user@example.com` and addresses in `192.0.2.0/24`
+for names, emails and LAN IPs. Keep only necessary technical details such
+as checksums, timestamps and wire formats.
 
 See [Project Conventions](docs/references/project-conventions.md) for local
 setup and public wording examples. Use the Documentation Map for task-specific guidance.
