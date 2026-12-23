@@ -16,7 +16,7 @@ Client columns report registered handlers in both pinned upstream clients
 | Event | Trigger | Payload | Web Client | Mobile Client |
 |-------|---------|---------|------------|---------------|
 | `on_upload_success` | Upload write completes and the thumbnail can be loaded, or a wait limit is reached | `AssetResponseDto` | Timeline/viewer listeners | Not used |
-| `AssetUploadReadyV1` | Emitted right after `on_upload_success` | `SyncAssetV1` + `SyncAssetExifV1` | Not used | Batched sync |
+| `AssetUploadReadyV1` | Upload write completes; thumbnail readiness is not checked | `SyncAssetV1` + `SyncAssetExifV1` | Not used | Batched sync |
 | `AssetEditReadyV2` | Edit-route write commits (PUT and DELETE on `/api/assets/{id}/edits`) | `SyncAssetV2` + `SyncAssetEditV1[]` | Editor apply/remove wait | Upserts asset + edit rows |
 | `on_asset_delete` | Asset permanently deleted | `assetId: string` | Global listener | Listener |
 | `on_asset_trash` | Asset moved to trash | `assetIds: string[]` | Global listener | Listener |
@@ -42,15 +42,19 @@ Client columns report registered handlers in both pinned upstream clients
 
 **Adapter trigger**: Successful uploads, owned by `upload_asset` in
 `routers/api/assets.py`. Photos and videos follow the same rule: a background
-task requests the thumbnail the client will ask for, and emits once the CDN
-serves it. The HTTP `POST /api/assets` response never waits for this.
+task requests the asset's thumbnail, and emits once the CDN serves it. The HTTP
+`POST /api/assets` response never waits for this.
 
 The wait exists because Immich web shows a thumbnail that failed to load as
 broken until the page is reloaded. Every upload is still announced once: when
 the thumbnail stays missing or its checks fail, the event goes out at a limit.
 `services/upload_announcer.py` owns the limits and the evidence for them, and
 [Uploads waiting at shutdown](../architecture/websocket-implementation.md#uploads-waiting-at-shutdown)
-covers restarts. The payload is the asset as it was at upload.
+covers restarts.
+
+The payload is the asset as it was at upload. Trashing or deleting an asset
+through the adapter cancels its waiting event, which would otherwise put it
+back in the timeline.
 
 **Sent to**: Asset owner (by userId)
 **Payload**: Full `AssetResponseDto` (see `routers/immich_models.py`)
@@ -70,8 +74,10 @@ upload-ready event (`AssetUploadReadyV2` in `job.service.ts`).
 `on_upload_success` when thumbnail generation completes. The adapter emits V1;
 pinned mobile still accepts and batches it in `WebsocketNotifier`.
 
-**Adapter trigger**: Paired with `on_upload_success`, with the same wait for the
-thumbnail.
+**Adapter trigger**: Every successful upload, from a background task that does
+not wait for the thumbnail. Mobile writes the payload over its local row
+without comparing versions, so a late event would undo newer synced data.
+Mobile also requests a failed thumbnail again when it is next shown.
 
 **Sent to**: Asset owner (by userId)
 **Payload**: Compact sync format — `SyncAssetV1` asset + `SyncAssetExifV1` exif (see `routers/immich_models.py`). The asset's `stackId` reflects burst-stack membership (mapped via `immich_stack_id`) and is `null` for a loose asset — usually the case at upload time, since bursts are detected afterward.

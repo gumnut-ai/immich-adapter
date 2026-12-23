@@ -36,14 +36,21 @@ def _probe(monkeypatch: pytest.MonkeyPatch, answer: int | None) -> AsyncMock:
     return probe
 
 
+def _upload(announcer: UploadAnnouncer, count: int) -> list[AsyncMock]:
+    """Wait for ``count`` uploads and return the mocks that announce them."""
+    emits = [AsyncMock() for _ in range(count)]
+    for number, emit in enumerate(emits):
+        announcer.announce_when_ready(f"asset_{number}", URL, emit)
+    return emits
+
+
 async def _finish(announcer: UploadAnnouncer) -> None:
     await asyncio.gather(*announcer._tasks)
 
 
 async def test_ready_thumbnail_is_announced_after_one_check(announcer, monkeypatch):
     probe = _probe(monkeypatch, 200)
-    emit = AsyncMock()
-    announcer.announce("asset_1", URL, emit)
+    [emit] = _upload(announcer, 1)
     emit.assert_not_called()
     await _finish(announcer)
     emit.assert_awaited_once_with()
@@ -52,7 +59,6 @@ async def test_ready_thumbnail_is_announced_after_one_check(announcer, monkeypat
 
 async def test_waits_while_the_thumbnail_is_not_found(announcer, monkeypatch):
     seen_at_check: list[int] = []
-    emit = AsyncMock()
     answers = iter([404, 404, 404, 404, 200])
 
     async def probe(url: str) -> int:
@@ -60,17 +66,16 @@ async def test_waits_while_the_thumbnail_is_not_found(announcer, monkeypatch):
         return next(answers)
 
     monkeypatch.setattr(upload_announcer, "probe_cdn_image", probe)
-    announcer.announce("asset_1", URL, emit)
+    [emit] = _upload(announcer, 1)
     await _finish(announcer)
     assert seen_at_check == [0] * 5
     emit.assert_awaited_once()
 
 
 async def test_never_ready_is_announced_at_the_limit(announcer, monkeypatch):
-    monkeypatch.setattr(upload_announcer, "_MAX_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(upload_announcer, "MAX_WAIT_SECONDS", 0.05)
     _probe(monkeypatch, 404)
-    emit = AsyncMock()
-    announcer.announce("asset_1", URL, emit)
+    [emit] = _upload(announcer, 1)
     await asyncio.sleep(0.02)
     emit.assert_not_called()
     await _finish(announcer)
@@ -78,10 +83,9 @@ async def test_never_ready_is_announced_at_the_limit(announcer, monkeypatch):
 
 
 async def test_limit_also_ends_a_wait_for_a_free_check_slot(announcer, monkeypatch):
-    monkeypatch.setattr(upload_announcer, "_MAX_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(upload_announcer, "MAX_WAIT_SECONDS", 0.05)
     announcer._check_slots = asyncio.Semaphore(0)
-    emit = AsyncMock()
-    announcer.announce("asset_1", URL, emit)
+    [emit] = _upload(announcer, 1)
     await _finish(announcer)
     emit.assert_awaited_once()
 
@@ -89,19 +93,15 @@ async def test_limit_also_ends_a_wait_for_a_free_check_slot(announcer, monkeypat
 @pytest.mark.parametrize("answer", [None, 403, 502])
 async def test_failing_checks_stop_after_three(announcer, monkeypatch, answer):
     probe = _probe(monkeypatch, answer)
-    emit = AsyncMock()
-    announcer.announce("asset_1", URL, emit)
+    [emit] = _upload(announcer, 1)
     await _finish(announcer)
     assert probe.await_count == 3
     emit.assert_awaited_once()
 
 
 async def test_unexpected_check_error_still_announces(announcer, monkeypatch):
-    monkeypatch.setattr(
-        upload_announcer, "probe_cdn_image", AsyncMock(side_effect=ValueError)
-    )
-    emit = AsyncMock()
-    announcer.announce("asset_1", URL, emit)
+    _probe(monkeypatch, None).side_effect = ValueError
+    [emit] = _upload(announcer, 1)
     await _finish(announcer)
     emit.assert_awaited_once()
 
@@ -109,13 +109,13 @@ async def test_unexpected_check_error_still_announces(announcer, monkeypatch):
 async def test_missing_thumbnail_url_is_announced_at_once(announcer, monkeypatch):
     probe = _probe(monkeypatch, 404)
     emit = AsyncMock()
-    announcer.announce("asset_1", None, emit)
+    announcer.announce_when_ready("asset_1", None, emit)
     await _finish(announcer)
     emit.assert_awaited_once()
     probe.assert_not_called()
 
 
-async def test_one_upload_makes_at_most_18_checks(announcer, monkeypatch):
+async def test_one_upload_makes_17_checks_in_a_full_wait(announcer, monkeypatch):
     """Runs the real schedule against a fake clock."""
     monkeypatch.setattr(upload_announcer, "_FIRST_DELAY_SECONDS", 1.0)
     clock = 0.0
@@ -127,7 +127,7 @@ async def test_one_upload_makes_at_most_18_checks(announcer, monkeypatch):
     async def sleep(delay: float) -> None:
         nonlocal clock
         clock += delay
-        if clock >= upload_announcer._MAX_WAIT_SECONDS:
+        if clock >= upload_announcer.MAX_WAIT_SECONDS:
             raise LimitReached
 
     async def probe(url: str) -> int:
@@ -140,7 +140,7 @@ async def test_one_upload_makes_at_most_18_checks(announcer, monkeypatch):
         pytest.raises(LimitReached),
     ):
         await announcer._wait_until_ready(URL)
-    assert len(checked_at) <= 18
+    assert len(checked_at) == 17
     assert checked_at[:4] == [0, 1, 2.5, 4.75]
     gaps = [b - a for a, b in pairwise(checked_at)]
     assert max(gaps) == 30
@@ -158,9 +158,7 @@ async def test_large_import_runs_ten_checks_at_once(announcer, monkeypatch):
         return 200
 
     monkeypatch.setattr(upload_announcer, "probe_cdn_image", probe)
-    emits = [AsyncMock() for _ in range(100)]
-    for emit in emits:
-        announcer.announce("asset_1", URL, emit)
+    emits = _upload(announcer, 100)
     await _finish(announcer)
     assert peak == 10
     assert [emit.await_count for emit in emits] == [1] * 100
@@ -169,28 +167,34 @@ async def test_large_import_runs_ten_checks_at_once(announcer, monkeypatch):
 async def test_uploads_past_the_pending_limit_do_not_wait(announcer, monkeypatch):
     monkeypatch.setattr(upload_announcer, "_MAX_PENDING", 2)
     _probe(monkeypatch, 404)
-    emits = [AsyncMock() for _ in range(3)]
-    for emit in emits:
-        announcer.announce("asset_1", URL, emit)
+    emits = _upload(announcer, 3)
     await asyncio.sleep(0.01)
     assert [emit.await_count for emit in emits] == [0, 0, 1]
 
 
-async def test_stopping_announces_every_waiting_upload_once(announcer, monkeypatch):
+async def test_forgotten_upload_is_never_announced(announcer, monkeypatch):
+    probe = _probe(monkeypatch, 404)
+    forgotten, kept = _upload(announcer, 2)
+    await asyncio.sleep(0.01)
+    announcer.forget(["asset_0", "asset_unknown"])
+    probe.return_value = 200
+    await asyncio.gather(*announcer._tasks, return_exceptions=True)
+    forgotten.assert_not_called()
+    kept.assert_awaited_once()
+
+
+async def test_closing_announces_every_waiting_upload_once(announcer, monkeypatch):
     _probe(monkeypatch, 404)
-    emits = [AsyncMock() for _ in range(20)]
-    for emit in emits:
-        announcer.announce("asset_1", URL, emit)
+    emits = _upload(announcer, 20)
     await asyncio.sleep(0.01)
-    announcer.announce_pending_now()
-    late = AsyncMock()
-    announcer.announce("asset_2", URL, late)
-    await asyncio.sleep(0.01)
-    late.assert_awaited_once()
     await announcer.close()
-    assert [emit.await_count for emit in [*emits, late]] == [1] * 21
-    assert not announcer._pending
+    assert [emit.await_count for emit in emits] == [1] * 20
+    assert not announcer._waiting
     assert not announcer._tasks
+
+    [late] = _upload(announcer, 1)
+    await _finish(announcer)
+    late.assert_awaited_once()
 
 
 async def test_sigterm_announces_before_the_server_stops(monkeypatch):
@@ -208,7 +212,7 @@ async def test_sigterm_announces_before_the_server_stops(monkeypatch):
     original = signal.signal(signal.SIGTERM, stop_server)
     try:
         main._announce_waiting_uploads_on_sigterm()
-        get_upload_announcer().announce("asset_1", URL, emit)
+        get_upload_announcer().announce_when_ready("asset_1", URL, emit)
         os.kill(os.getpid(), signal.SIGTERM)
         async with asyncio.timeout(5):
             await stopped.wait()
@@ -223,7 +227,7 @@ async def test_sigterm_stops_the_server_when_announcing_hangs(monkeypatch):
     original = signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     try:
         main._announce_waiting_uploads_on_sigterm()
-        get_upload_announcer().announce("asset_1", None, asyncio.Event().wait)
+        get_upload_announcer().announce_now(asyncio.Event().wait)
         os.kill(os.getpid(), signal.SIGTERM)
         async with asyncio.timeout(5):
             await stopped.wait()

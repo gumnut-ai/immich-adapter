@@ -67,7 +67,7 @@ async def test_immich_uploads_use_ordinary_creation_and_deduplication(
             "services.streaming_upload._get_streaming_http_client",
             return_value=streaming,
         ) as get_streaming,
-        patch("routers.api.assets._emit_upload_events") as emit,
+        patch("routers.api.assets._schedule_upload_events") as emit,
     ):
         async with (
             AsyncGumnut(

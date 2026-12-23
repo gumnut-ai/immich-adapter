@@ -2,6 +2,7 @@ import asyncio
 import base64
 import logging
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import batched
@@ -66,6 +67,7 @@ from routers.utils.asset_conversion import (
     build_asset_upload_ready_payload,
     convert_gumnut_asset_to_immich,
     mime_type_to_asset_type,
+    resolve_created_at,
 )
 from routers.utils.asset_edit_conversion import (
     AssetEditValidationError,
@@ -128,7 +130,7 @@ from services.thumbnail_cache import (
     record_video_cache_lookup,
     record_video_cache_refresh,
 )
-from services.upload_announcer import get_upload_announcer
+from services.upload_announcer import MAX_WAIT_SECONDS, get_upload_announcer
 from services.video_cache import VIDEO_METADATA_CACHE_TTL_SECONDS, get_video_cache
 from services.websockets import (
     AssetEditReadyV2Payload,
@@ -287,9 +289,7 @@ async def _retrieve_variant(
         variant_info.url,
         variant_info.mimetype,
         asset.thumbhash if isinstance(asset.thumbhash, str) else None,
-        asset.created_at
-        if isinstance(asset.created_at, datetime) and asset.created_at.tzinfo
-        else None,
+        resolve_created_at(asset),
     )
 
 
@@ -505,21 +505,17 @@ def _extract_upload_fields(fields: dict[str, str]) -> UploadFields:
     return UploadFields(file_created_at, file_modified_at)
 
 
-async def _do_emit_upload_events(
-    gumnut_asset: AssetResponse,
-    current_user: UserResponseDto,
+async def _emit_upload_event(
+    event: WebSocketEvent, gumnut_asset: AssetResponse, current_user: UserResponseDto
 ) -> None:
-    """Emit the UPLOAD_SUCCESS + ASSET_UPLOAD_READY_V1 WebSocket events."""
+    """Emit UPLOAD_SUCCESS (web) or ASSET_UPLOAD_READY_V1 (mobile)."""
     try:
-        asset_response = convert_gumnut_asset_to_immich(gumnut_asset, current_user)
-        await emit_user_event(
-            WebSocketEvent.UPLOAD_SUCCESS, current_user.id, asset_response
+        payload = (
+            convert_gumnut_asset_to_immich(gumnut_asset, current_user)
+            if event == WebSocketEvent.UPLOAD_SUCCESS
+            else build_asset_upload_ready_payload(gumnut_asset, current_user.id)
         )
-
-        payload = build_asset_upload_ready_payload(gumnut_asset, current_user.id)
-        await emit_user_event(
-            WebSocketEvent.ASSET_UPLOAD_READY_V1, current_user.id, payload
-        )
+        await emit_user_event(event, current_user.id, payload)
     except Exception as ws_error:
         logger.warning(
             "Failed to emit WebSocket event after upload",
@@ -530,29 +526,39 @@ async def _do_emit_upload_events(
         )
 
 
-def _emit_upload_events(
+def _schedule_upload_events(
     gumnut_asset: AssetResponse,
     current_user: UserResponseDto,
 ) -> None:
     """Schedule the WebSocket events for a successful upload.
 
-    Immich web adds an upload to the timeline on ``on_upload_success`` and shows
-    a thumbnail that fails to load as broken until the page is reloaded, so the
-    events wait in the background until the thumbnail answers. The HTTP response
-    never waits. Limits: ``services/upload_announcer.py``.
+    Immich web shows a thumbnail that fails to load as broken until the page is
+    reloaded, so its event waits for the thumbnail. Mobile loads a failed
+    thumbnail again, and a late event would overwrite newer data in its
+    database, so its event does not wait. The HTTP response never waits.
     """
     try:
-        variant = _upgrade_variant_for_aspect(
-            "thumbnail", gumnut_asset.width, gumnut_asset.height
+        announcer = get_upload_announcer()
+        announcer.announce_now(
+            partial(
+                _emit_upload_event,
+                WebSocketEvent.ASSET_UPLOAD_READY_V1,
+                gumnut_asset,
+                current_user,
+            )
         )
-        urls = gumnut_asset.asset_urls or {}
-        thumbnail = urls.get(
-            _resolve_variant_key(gumnut_asset.mime_type, variant)
-        ) or urls.get(_resolve_variant_key(gumnut_asset.mime_type, "thumbnail"))
-        get_upload_announcer().announce(
+        thumbnail = (gumnut_asset.asset_urls or {}).get(
+            _resolve_variant_key(gumnut_asset.mime_type, "thumbnail")
+        )
+        announcer.announce_when_ready(
             gumnut_asset.id,
             thumbnail.url if thumbnail else None,
-            partial(_do_emit_upload_events, gumnut_asset, current_user),
+            partial(
+                _emit_upload_event,
+                WebSocketEvent.UPLOAD_SUCCESS,
+                gumnut_asset,
+                current_user,
+            ),
         )
     except Exception:
         # The upload is already stored; failing the request would repeat it.
@@ -787,7 +793,7 @@ async def _upload_buffered(
                     status_code=status.HTTP_200_OK,
                 )
 
-            _emit_upload_events(gumnut_asset, current_user)
+            _schedule_upload_events(gumnut_asset, current_user)
 
             return AssetMediaResponseDto(id=asset_uuid, status=AssetMediaStatus.created)
 
@@ -860,7 +866,7 @@ async def _upload_streaming(
         # Fetch asset metadata for WebSocket events (lightweight GET, no image bytes)
         try:
             gumnut_asset = await client.assets.retrieve(asset_id, include=ASSET_INCLUDE)
-            _emit_upload_events(gumnut_asset, current_user)
+            _schedule_upload_events(gumnut_asset, current_user)
         except Exception as ws_err:
             logger.warning(
                 "Failed to emit WebSocket events for streaming upload",
@@ -1227,6 +1233,8 @@ async def _bulk_permanent_delete(
     for chunk in batched(asset_uuids, GUMNUT_API_MAX_BULK_IDS):
         gumnut_ids = [uuid_to_gumnut_asset_id(uid) for uid in chunk]
         await client.assets.delete_list(ids=gumnut_ids)
+        # A late upload event would put the asset back in the web timeline.
+        get_upload_announcer().forget(gumnut_ids)
         await emit_user_event_per_id(
             WebSocketEvent.ASSET_DELETE,
             user_id,
@@ -1243,6 +1251,8 @@ async def _bulk_trash(
     for chunk in batched(asset_uuids, GUMNUT_API_MAX_BULK_IDS):
         gumnut_ids = [uuid_to_gumnut_asset_id(uid) for uid in chunk]
         await client.assets.trash(ids=gumnut_ids)
+        # A late upload event would put the asset back in the web timeline.
+        get_upload_announcer().forget(gumnut_ids)
         chunk_uuid_strs = [str(uid) for uid in chunk]
         await emit_user_event(
             WebSocketEvent.ASSET_TRASH,
@@ -1476,13 +1486,13 @@ async def get_asset_info(
 
 
 # Waiting for a new upload's thumbnail. Every wait holds a client connection, so
-# it is short, and few run at once: browsers open 6 connections to an HTTP/1.1
-# server, which leaves one for thumbnails that are ready.
+# it is short, and few run at once. All clients share the 5 slots, and even one
+# browser keeps 1 of its 6 HTTP/1.1 connections for thumbnails that are ready.
 _THUMBNAIL_WAIT_DELAYS_SECONDS = (0.5, 1.0, 1.5)
 _thumbnail_wait_slots = asyncio.Semaphore(5)
 # The CDN answers 404 both for "not ready yet" and for "gone", so only an asset
-# this new is worth a wait. Matches the longest wait before an announcement.
-_THUMBNAIL_WAIT_MAX_ASSET_AGE = timedelta(minutes=5)
+# this new is worth a wait.
+_THUMBNAIL_WAIT_MAX_ASSET_AGE = timedelta(seconds=MAX_WAIT_SECONDS)
 
 
 async def _stream_thumbnail(selected: ThumbnailVariant) -> StreamingResponse:
@@ -1497,15 +1507,12 @@ async def _stream_thumbnail(selected: ThumbnailVariant) -> StreamingResponse:
             or _thumbnail_wait_slots.locked()
         ):
             raise
-        not_ready = exc
     async with _thumbnail_wait_slots:
         for delay in _THUMBNAIL_WAIT_DELAYS_SECONDS:
             await asyncio.sleep(delay)
-            try:
+            with suppress(CDNAssetNotFound):
                 return await stream_from_cdn(selected.url, selected.mimetype)
-            except CDNAssetNotFound as exc:
-                not_ready = exc
-    raise not_ready
+    raise CDNAssetNotFound(404)
 
 
 @router.get(

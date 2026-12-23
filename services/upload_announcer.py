@@ -4,33 +4,39 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable
-from typing import Literal
+from collections.abc import Callable, Coroutine, Iterable
+from typing import Any, Literal, NamedTuple
 
 from routers.utils.cdn_client import probe_cdn_image
 from utils import metrics
 
 logger = logging.getLogger(__name__)
 
-type AnnounceOutcome = Literal["ready", "timeout", "check_failed", "full", "shutdown"]
-type Emit = Callable[[], Awaitable[object]]
+type Outcome = Literal["ready", "timeout", "check_failed", "full", "shutdown"]
+type Work = Coroutine[Any, Any, object]
+type Emit = Callable[[], Work]
 
 # The limits come from 60 days of production uploads made through this adapter.
 # Thumbnails that had to be generated took a median of 7 s (videos) and 11 s
 # (images), and at most about 250 s, in large imports.
-_MAX_WAIT_SECONDS = 300.0
-# Checks come at 0, 1, 2.5, 4.8, 8, 13, 21, 32, 49 and 75 s, then every 30 s: at
-# most 18 per upload, and an announcement is at most about 30 s late.
+MAX_WAIT_SECONDS = 300.0
+# Checks slow down from 1 s apart to 30 s apart: 17 in a full wait.
 _FIRST_DELAY_SECONDS = 1.0
 _DELAY_GROWTH = 1.5
 _MAX_DELAY_SECONDS = 30.0
 # Only "not found" means "not ready yet". Give up soon on any other failure, so
-# an image-host outage doesn't hold every announcement for the full wait.
+# a CDN outage doesn't hold every announcement for the full wait.
 _MAX_FAILED_CHECKS = 3
-# Leaves most of the 100 image-host connections to clients.
+# Leaves most of the 100 CDN connections to clients.
 _MAX_CONCURRENT_CHECKS = 10
 # A fast import reaches about 3 uploads a second; over the full wait that is 900.
 _MAX_PENDING = 1000
+
+
+class _Waiting(NamedTuple):
+    task: asyncio.Task[object]
+    emit: Emit
+    started: float
 
 
 class UploadAnnouncer:
@@ -42,61 +48,69 @@ class UploadAnnouncer:
 
     def __init__(self) -> None:
         self._check_slots = asyncio.Semaphore(_MAX_CONCURRENT_CHECKS)
-        # Waiting uploads. Whoever removes an entry announces it.
-        self._pending: dict[asyncio.Task[None] | None, Emit] = {}
+        # By asset ID. Whoever removes an entry announces it.
+        self._waiting: dict[str, _Waiting] = {}
         # asyncio keeps only weak references to tasks.
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[object]] = set()
         self._stopping = False
 
-    def announce(self, asset_id: str, thumbnail_url: str | None, emit: Emit) -> None:
-        """Schedule ``emit`` and return at once."""
-        if thumbnail_url is None or self._stopping:
-            self._spawn(emit)
-        elif len(self._pending) >= _MAX_PENDING:
-            self._record("full", 0)
-            self._spawn(emit)
-        else:
-            url = thumbnail_url
-            task = self._spawn(lambda: self._announce_when_ready(asset_id, url))
-            self._pending[task] = emit
+    def announce_now(self, emit: Emit) -> None:
+        """Run ``emit`` in the background."""
+        self._spawn(emit())
 
-    def announce_pending_now(self) -> None:
-        """Announce every waiting upload, and don't wait for later ones."""
-        self._stopping = True
-        pending, self._pending = self._pending, {}
-        for task, emit in pending.items():
-            if task is not None:
-                task.cancel()
-            self._record("shutdown", 0)
-            self._spawn(emit)
+    def announce_when_ready(
+        self, asset_id: str, thumbnail_url: str | None, emit: Emit
+    ) -> None:
+        """Run ``emit`` in the background once the thumbnail can be loaded."""
+        if asset_id in self._waiting:
+            return
+        if thumbnail_url is None or self._stopping:
+            self.announce_now(emit)
+        elif len(self._waiting) >= _MAX_PENDING:
+            self._record("full", 0)
+            self.announce_now(emit)
+        else:
+            task = self._spawn(self._wait_then_announce(asset_id, thumbnail_url))
+            self._waiting[asset_id] = _Waiting(task, emit, time.monotonic())
+
+    def forget(self, asset_ids: Iterable[str]) -> None:
+        """Drop waiting uploads that were trashed or deleted."""
+        for asset_id in asset_ids:
+            if waiting := self._waiting.pop(asset_id, None):
+                waiting.task.cancel()
 
     async def close(self) -> None:
-        self.announce_pending_now()
+        """Announce every waiting upload, and stop waiting for later ones."""
+        self._stopping = True
+        all_waiting, self._waiting = self._waiting, {}
+        for waiting in all_waiting.values():
+            waiting.task.cancel()
+            self._record("shutdown", time.monotonic() - waiting.started)
+            self.announce_now(waiting.emit)
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _announce_when_ready(self, asset_id: str, url: str) -> None:
-        started = time.monotonic()
-        outcome: AnnounceOutcome
+    async def _wait_then_announce(self, asset_id: str, url: str) -> None:
+        outcome: Outcome
         try:
-            async with asyncio.timeout(_MAX_WAIT_SECONDS):
+            async with asyncio.timeout(MAX_WAIT_SECONDS):
                 outcome = await self._wait_until_ready(url)
         except TimeoutError:
             outcome = "timeout"
         except Exception:
             logger.exception("Thumbnail check failed", extra={"asset_id": asset_id})
             outcome = "check_failed"
-        emit = self._pending.pop(asyncio.current_task(), None)
-        if emit is None:
+        waiting = self._waiting.pop(asset_id, None)
+        if waiting is None:
             return
-        self._record(outcome, time.monotonic() - started)
+        self._record(outcome, time.monotonic() - waiting.started)
         if outcome != "ready":
             logger.warning(
                 "Announcing an upload whose thumbnail is not ready",
                 extra={"asset_id": asset_id, "outcome": outcome},
             )
-        await emit()
+        await waiting.emit()
 
-    async def _wait_until_ready(self, url: str) -> AnnounceOutcome:
+    async def _wait_until_ready(self, url: str) -> Outcome:
         delay = _FIRST_DELAY_SECONDS
         failed_checks = 0
         while True:
@@ -111,19 +125,16 @@ class UploadAnnouncer:
             await asyncio.sleep(delay)
             delay = min(delay * _DELAY_GROWTH, _MAX_DELAY_SECONDS)
 
-    def _spawn(self, work: Emit) -> asyncio.Task[None]:
-        async def run() -> None:
-            await work()
-
+    def _spawn(self, work: Work) -> asyncio.Task[object]:
         # The empty context keeps a wait from holding the upload request's
         # state and trace in memory.
-        task = asyncio.create_task(run(), context=contextvars.Context())
+        task = asyncio.create_task(work, context=contextvars.Context())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
 
     @staticmethod
-    def _record(outcome: AnnounceOutcome, waited_seconds: float) -> None:
+    def _record(outcome: Outcome, waited_seconds: float) -> None:
         metrics.distribution(
             "upload.announcement.wait",
             waited_seconds,

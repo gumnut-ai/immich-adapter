@@ -67,7 +67,7 @@ from routers.utils.gumnut_id_conversion import (
     safe_uuid_from_stack_id,
     uuid_to_gumnut_asset_id,
 )
-from services.upload_announcer import close_upload_announcer
+from services.upload_announcer import close_upload_announcer, get_upload_announcer
 from services.websockets import WebSocketEvent
 from tests.conftest import (
     MockSyncCursorPage,
@@ -553,13 +553,10 @@ class TestUploadAsset:
             await close_upload_announcer()
 
             assert mock_emit.call_count == 2
-            first_call = mock_emit.call_args_list[0]
-            assert first_call[0][0] == WebSocketEvent.UPLOAD_SUCCESS
-            assert first_call[0][1] == mock_current_user.id
-
-            second_call = mock_emit.call_args_list[1]
-            assert second_call[0][0] == WebSocketEvent.ASSET_UPLOAD_READY_V1
-            assert second_call[0][1] == mock_current_user.id
+            assert {call.args[:2] for call in mock_emit.call_args_list} == {
+                (WebSocketEvent.UPLOAD_SUCCESS, mock_current_user.id),
+                (WebSocketEvent.ASSET_UPLOAD_READY_V1, mock_current_user.id),
+            }
 
     @pytest.mark.anyio
     async def test_upload_live_photo_mov_is_dropped(self, mock_current_user):
@@ -676,28 +673,17 @@ class TestUploadAsset:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
-        "mime_type,size,rungs,checked",
-        [
-            ("image/heic", (1920, 1080), ["thumbnail", "small"], "thumbnail"),
-            ("image/heic", (3000, 1000), ["thumbnail", "small"], "small"),
-            ("image/heic", (3000, 1000), ["thumbnail"], "thumbnail"),
-            (
-                "video/mp4",
-                (1920, 1080),
-                ["original", "thumbnail_image"],
-                "thumbnail_image",
-            ),
-        ],
+        "mime_type,checked",
+        [("image/heic", "thumbnail"), ("video/mp4", "thumbnail_image")],
     )
-    async def test_upload_is_announced_once_its_thumbnail_answers(
-        self, mock_current_user, mime_type, size, rungs, checked
+    async def test_only_the_web_event_waits_for_the_thumbnail(
+        self, mock_current_user, mime_type, checked
     ):
-        """The response doesn't wait for the thumbnail, and the events do."""
         asset = make_gumnut_asset()
         asset.mime_type = mime_type
-        asset.width, asset.height = size
         asset.asset_urls = {
-            rung: Mock(url=f"https://cdn.example.com/{rung}") for rung in rungs
+            rung: Mock(url=f"https://cdn.example.com/{rung}")
+            for rung in ["original", checked]
         }
         mock_client = Mock()
         mock_client.assets.with_raw_response.create = AsyncMock(
@@ -727,12 +713,12 @@ class TestUploadAsset:
                     settings=_make_mock_settings(),
                 )
                 assert isinstance(result, AssetMediaResponseDto)
+                assert await emitted.get() == WebSocketEvent.ASSET_UPLOAD_READY_V1
                 await asyncio.sleep(0.01)
                 assert emitted.empty()
 
                 ready.set()
                 assert await emitted.get() == WebSocketEvent.UPLOAD_SUCCESS
-                assert await emitted.get() == WebSocketEvent.ASSET_UPLOAD_READY_V1
 
     @pytest.mark.anyio
     async def test_upload_asset_websocket_error_does_not_fail_upload(
@@ -771,7 +757,7 @@ class TestUploadAsset:
             assert result.id == sample_uuid
             assert result.status == AssetMediaStatus.created
             await close_upload_announcer()
-            mock_emit.assert_awaited_once()
+            assert mock_emit.await_count == 2
 
     @pytest.mark.anyio
     async def test_upload_succeeds_when_scheduling_the_announcement_fails(
@@ -2502,6 +2488,30 @@ class TestDeleteAssets:
     """
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("force", [True, False])
+    async def test_deleted_asset_is_not_announced_afterward(self, force):
+        """A late upload event would put it back in the web timeline."""
+        asset_id = uuid4()
+        mock_client = Mock()
+        mock_client.assets.trash = AsyncMock(return_value=None)
+        mock_client.assets.delete_list = AsyncMock(return_value=None)
+        announce = AsyncMock()
+        with (
+            patch("services.upload_announcer.probe_cdn_image", return_value=404),
+            patch("routers.api.assets.emit_user_event", new_callable=AsyncMock),
+        ):
+            get_upload_announcer().announce_when_ready(
+                uuid_to_gumnut_asset_id(asset_id), "https://cdn.example.com/t", announce
+            )
+            await delete_assets(
+                AssetBulkDeleteDto(ids=[asset_id], force=force),
+                client=mock_client,
+                current_user_id=uuid4(),
+            )
+            await close_upload_announcer()
+        announce.assert_not_called()
+
+    @pytest.mark.anyio
     async def test_delete_assets_force_false_calls_trash_endpoint(self):
         """force=False routes to the bulk trash method with the full id list."""
         mock_client = Mock()
@@ -3588,12 +3598,13 @@ class TestViewAssetWaitsForNewThumbnail:
 
     @pytest.mark.anyio
     async def test_does_not_wait_when_all_slots_are_taken(self, sample_uuid):
-        not_ready = CDNAssetNotFound(404)
         with patch("routers.api.assets._thumbnail_wait_slots", asyncio.Semaphore(0)):
             result, waits = await self._view(
-                sample_uuid, self._asset(timedelta(seconds=5)), [not_ready]
+                sample_uuid,
+                self._asset(timedelta(seconds=5)),
+                [CDNAssetNotFound(404)],
             )
-        assert result is not_ready
+        assert isinstance(result, CDNAssetNotFound)
         assert waits == []
 
 
