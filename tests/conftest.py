@@ -121,6 +121,12 @@ def sdk_not_found_error():
 pytest_plugins = ("anyio",)
 
 
+@pytest.fixture(autouse=True)
+def fresh_upload_announcer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep one test's waiting uploads out of the next test's event loop."""
+    monkeypatch.setattr("services.upload_announcer._announcer", None)
+
+
 @pytest.fixture(scope="session")
 def anyio_backend():
     """Force asyncio backend for all tests."""

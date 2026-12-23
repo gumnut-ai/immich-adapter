@@ -1,6 +1,6 @@
 ---
 title: "Immich WebSocket Events Reference"
-last-updated: 2026-12-19
+last-updated: 2026-12-22
 ---
 
 # Immich WebSocket Events Reference
@@ -15,8 +15,8 @@ Client columns report registered handlers in both pinned upstream clients
 
 | Event | Trigger | Payload | Web Client | Mobile Client |
 |-------|---------|---------|------------|---------------|
-| `on_upload_success` | Images: upload write completes; videos: background emit after a fixed delay to allow still-image variants to appear; readiness is not checked | `AssetResponseDto` | Timeline/viewer listeners | Not used |
-| `AssetUploadReadyV1` | Emitted alongside `on_upload_success` with the same image/video timing split | `SyncAssetV1` + `SyncAssetExifV1` | Not used | Batched sync |
+| `on_upload_success` | Upload write completes and the thumbnail can be loaded, or a wait limit is reached | `AssetResponseDto` | Timeline/viewer listeners | Not used |
+| `AssetUploadReadyV1` | Emitted right after `on_upload_success` | `SyncAssetV1` + `SyncAssetExifV1` | Not used | Batched sync |
 | `AssetEditReadyV2` | Edit-route write commits (PUT and DELETE on `/api/assets/{id}/edits`) | `SyncAssetV2` + `SyncAssetEditV1[]` | Editor apply/remove wait | Upserts asset + edit rows |
 | `on_asset_delete` | Asset permanently deleted | `assetId: string` | Global listener | Listener |
 | `on_asset_trash` | Asset moved to trash | `assetIds: string[]` | Global listener | Listener |
@@ -41,12 +41,16 @@ Client columns report registered handlers in both pinned upstream clients
 **Upstream trigger**: Emitted when the `AssetGenerateThumbnails` job completes (`job.service.ts`).
 
 **Adapter trigger**: Successful uploads, owned by `upload_asset` in
-`routers/api/assets.py`.
-- **Images**: emitted before the HTTP response; CDN-resized image variants
-  are available when the upload commits.
-- **Videos**: deferred to allow the Gumnut API to extract still-image variants
-  before timeline insertion. This delay reduces thumbnail 404s; it does not
-  verify readiness or delay the HTTP `POST /api/assets` 201 response.
+`routers/api/assets.py`. Photos and videos follow the same rule: a background
+task requests the thumbnail the client will ask for, and emits once the CDN
+serves it. The HTTP `POST /api/assets` response never waits for this.
+
+The wait exists because Immich web shows a thumbnail that failed to load as
+broken until the page is reloaded. Every upload is still announced once: when
+the thumbnail stays missing or its checks fail, the event goes out at a limit.
+`services/upload_announcer.py` owns the limits and the evidence for them, and
+[Uploads waiting at shutdown](../architecture/websocket-implementation.md#uploads-waiting-at-shutdown)
+covers restarts. The payload is the asset as it was at upload.
 
 **Sent to**: Asset owner (by userId)
 **Payload**: Full `AssetResponseDto` (see `routers/immich_models.py`)
@@ -66,8 +70,8 @@ upload-ready event (`AssetUploadReadyV2` in `job.service.ts`).
 `on_upload_success` when thumbnail generation completes. The adapter emits V1;
 pinned mobile still accepts and batches it in `WebsocketNotifier`.
 
-**Adapter trigger**: Paired with `on_upload_success`, including its synchronous
-image timing and deferred video timing.
+**Adapter trigger**: Paired with `on_upload_success`, with the same wait for the
+thumbnail.
 
 **Sent to**: Asset owner (by userId)
 **Payload**: Compact sync format — `SyncAssetV1` asset + `SyncAssetExifV1` exif (see `routers/immich_models.py`). The asset's `stackId` reflects burst-stack membership (mapped via `immich_stack_id`) and is `null` for a loose asset — usually the case at upload time, since bursts are detected afterward.

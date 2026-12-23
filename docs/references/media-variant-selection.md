@@ -1,6 +1,6 @@
 ---
 title: "Media Variant Selection"
-last-updated: 2026-11-09
+last-updated: 2026-12-22
 ---
 
 # Media Variant Selection
@@ -14,6 +14,19 @@ Keep every upgrade target in both `AssetVariant` and `_VIDEO_IMAGE_VARIANTS`
 so videos resolve to the `_image` key. The upgrade happens before the URL
 existence check and assumes the upgraded rung exists whenever the thumbnail
 does; if that backend guarantee changes, gate on the upgraded key's presence.
+
+## Thumbnails that are not ready yet
+
+The Gumnut API lists a variant's URL before the image exists, and the CDN
+answers 404 until it does. It answers the same 404 for an image that is gone,
+so the asset's upload time is the only sign of which one it is. For a recent
+upload, `GET /api/assets/{id}/thumbnail` retries for a few seconds and then
+returns the usual 404. Older assets, edit-base reads (whose API response has no
+upload time) and every other CDN error fail at once.
+
+A waiting request holds a client connection, so keep the wait short and the
+number of waiting requests small. `routers/api/assets.py::_stream_thumbnail`
+owns the limits.
 
 ## Optional thumbnail metadata cache
 
@@ -47,7 +60,7 @@ restricted key without a resolved library stays on the live path. See
 selection and eligibility rules.
 
 `services/thumbnail_cache.py::ThumbnailCache` stores only a selected URL, MIME
-type, and optional known thumbhash. Keys hash the backend URL, exact credential,
+type, optional known thumbhash, and optional upload time. Keys hash the backend URL, exact credential,
 session, library, asset, requested size, edited mode, and `c` query value; no
 keys, credentials, URLs, or identifiers are emitted by cache telemetry. A
 successful empty-`c` current-rendering read also primes the fetched thumbhash

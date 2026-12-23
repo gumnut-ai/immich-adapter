@@ -3,6 +3,7 @@ import base64
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import batched
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import UUID, uuid4
@@ -127,6 +128,7 @@ from services.thumbnail_cache import (
     record_video_cache_lookup,
     record_video_cache_refresh,
 )
+from services.upload_announcer import get_upload_announcer
 from services.video_cache import VIDEO_METADATA_CACHE_TTL_SECONDS, get_video_cache
 from services.websockets import (
     AssetEditReadyV2Payload,
@@ -285,6 +287,9 @@ async def _retrieve_variant(
         variant_info.url,
         variant_info.mimetype,
         asset.thumbhash if isinstance(asset.thumbhash, str) else None,
+        asset.created_at
+        if isinstance(asset.created_at, datetime) and asset.created_at.tzinfo
+        else None,
     )
 
 
@@ -500,19 +505,6 @@ def _extract_upload_fields(fields: dict[str, str]) -> UploadFields:
     return UploadFields(file_created_at, file_modified_at)
 
 
-# Delay applied before emitting upload-success events for video uploads, to give
-# the Gumnut API time to extract the still-image variants (`thumbnail_image`,
-# `preview_image`, `fullsize_image`) before the Immich web client tries to render
-# the thumbnail. Image uploads emit immediately — their CDN-resized variants are
-# available the moment the file is written. Tune this constant if telemetry shows
-# the typical extraction time has drifted.
-_VIDEO_EMIT_DELAY_SECONDS = 3.0
-
-# Strong refs for in-flight delayed-emit tasks. asyncio only holds weak refs to
-# `create_task` results; without this set the GC can collect a sleeping task.
-_pending_emit_tasks: set[asyncio.Task[None]] = set()
-
-
 async def _do_emit_upload_events(
     gumnut_asset: AssetResponse,
     current_user: UserResponseDto,
@@ -538,38 +530,37 @@ async def _do_emit_upload_events(
         )
 
 
-async def _delayed_emit_upload_events(
-    gumnut_asset: AssetResponse,
-    current_user: UserResponseDto,
-    delay_seconds: float,
-) -> None:
-    """Sleep, then emit upload events. Used for videos to wait out thumbnail extraction."""
-    await asyncio.sleep(delay_seconds)
-    await _do_emit_upload_events(gumnut_asset, current_user)
-
-
-async def _emit_upload_events(
+def _emit_upload_events(
     gumnut_asset: AssetResponse,
     current_user: UserResponseDto,
 ) -> None:
-    """Emit WebSocket events after a successful upload.
+    """Schedule the WebSocket events for a successful upload.
 
-    Images emit synchronously. Videos defer emission by `_VIDEO_EMIT_DELAY_SECONDS`
-    via a detached background task — the HTTP response is not blocked, but the
-    Immich web client's timeline insertion (triggered by `on_upload_success`) waits
-    until video thumbnail extraction has had a chance to complete.
+    Immich web adds an upload to the timeline on ``on_upload_success`` and shows
+    a thumbnail that fails to load as broken until the page is reloaded, so the
+    events wait in the background until the thumbnail answers. The HTTP response
+    never waits. Limits: ``services/upload_announcer.py``.
     """
-    if gumnut_asset.mime_type.startswith("video/"):
-        task = asyncio.create_task(
-            _delayed_emit_upload_events(
-                gumnut_asset, current_user, _VIDEO_EMIT_DELAY_SECONDS
-            )
+    try:
+        variant = _upgrade_variant_for_aspect(
+            "thumbnail", gumnut_asset.width, gumnut_asset.height
         )
-        _pending_emit_tasks.add(task)
-        task.add_done_callback(_pending_emit_tasks.discard)
-        return
-
-    await _do_emit_upload_events(gumnut_asset, current_user)
+        urls = gumnut_asset.asset_urls or {}
+        thumbnail = urls.get(
+            _resolve_variant_key(gumnut_asset.mime_type, variant)
+        ) or urls.get(_resolve_variant_key(gumnut_asset.mime_type, "thumbnail"))
+        get_upload_announcer().announce(
+            gumnut_asset.id,
+            thumbnail.url if thumbnail else None,
+            partial(_do_emit_upload_events, gumnut_asset, current_user),
+        )
+    except Exception:
+        # The upload is already stored; failing the request would repeat it.
+        logger.warning(
+            "Failed to schedule WebSocket events after upload",
+            extra={"gumnut_id": getattr(gumnut_asset, "id", "unknown")},
+            exc_info=True,
+        )
 
 
 @router.post(
@@ -796,7 +787,7 @@ async def _upload_buffered(
                     status_code=status.HTTP_200_OK,
                 )
 
-            await _emit_upload_events(gumnut_asset, current_user)
+            _emit_upload_events(gumnut_asset, current_user)
 
             return AssetMediaResponseDto(id=asset_uuid, status=AssetMediaStatus.created)
 
@@ -869,7 +860,7 @@ async def _upload_streaming(
         # Fetch asset metadata for WebSocket events (lightweight GET, no image bytes)
         try:
             gumnut_asset = await client.assets.retrieve(asset_id, include=ASSET_INCLUDE)
-            await _emit_upload_events(gumnut_asset, current_user)
+            _emit_upload_events(gumnut_asset, current_user)
         except Exception as ws_err:
             logger.warning(
                 "Failed to emit WebSocket events for streaming upload",
@@ -1484,6 +1475,39 @@ async def get_asset_info(
     )
 
 
+# Waiting for a new upload's thumbnail. Every wait holds a client connection, so
+# it is short, and few run at once: browsers open 6 connections to an HTTP/1.1
+# server, which leaves one for thumbnails that are ready.
+_THUMBNAIL_WAIT_DELAYS_SECONDS = (0.5, 1.0, 1.5)
+_thumbnail_wait_slots = asyncio.Semaphore(5)
+# The CDN answers 404 both for "not ready yet" and for "gone", so only an asset
+# this new is worth a wait. Matches the longest wait before an announcement.
+_THUMBNAIL_WAIT_MAX_ASSET_AGE = timedelta(minutes=5)
+
+
+async def _stream_thumbnail(selected: ThumbnailVariant) -> StreamingResponse:
+    """Stream a thumbnail, waiting briefly if a new upload's isn't ready."""
+    try:
+        return await stream_from_cdn(selected.url, selected.mimetype)
+    except CDNAssetNotFound as exc:
+        if (
+            exc.upstream_status != 404
+            or selected.created_at is None
+            or datetime.now(UTC) - selected.created_at > _THUMBNAIL_WAIT_MAX_ASSET_AGE
+            or _thumbnail_wait_slots.locked()
+        ):
+            raise
+        not_ready = exc
+    async with _thumbnail_wait_slots:
+        for delay in _THUMBNAIL_WAIT_DELAYS_SECONDS:
+            await asyncio.sleep(delay)
+            try:
+                return await stream_from_cdn(selected.url, selected.mimetype)
+            except CDNAssetNotFound as exc:
+                not_ready = exc
+    raise not_ready
+
+
 @router.get(
     "/{id}/thumbnail",
     responses={
@@ -1536,7 +1560,11 @@ async def view_asset(
             max_age_seconds=cache_context.remaining_seconds(),
         )
         try:
-            return await stream_from_cdn(result.variant.url, result.variant.mimetype)
+            if result.outcome == "hit":
+                return await stream_from_cdn(
+                    result.variant.url, result.variant.mimetype
+                )
+            return await _stream_thumbnail(result.variant)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
@@ -1547,7 +1575,7 @@ async def view_asset(
             # once through the live API; never retry an upstream metadata error.
             record_thumbnail_cache_refresh(cache.ttl_seconds, cache.max_entries)
             selected = await load()
-            return await stream_from_cdn(selected.url, selected.mimetype)
+            return await _stream_thumbnail(selected)
     cache = get_thumbnail_cache()
     cache.observe()
     reason = (
@@ -1561,7 +1589,7 @@ async def view_asset(
         "bypass", cache.ttl_seconds, cache.max_entries, reason
     )
     if edited:
-        return await _retrieve_and_stream_variant(id, client, variant)
+        return await _stream_thumbnail(await _retrieve_variant(id, client, variant))
     return await _stream_edit_base_variant(id, client, variant)
 
 

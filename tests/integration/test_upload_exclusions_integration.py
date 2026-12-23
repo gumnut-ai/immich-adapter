@@ -91,7 +91,7 @@ async def test_immich_uploads_use_ordinary_creation_and_deduplication(
                 )
 
             assert (await upload(b"permission-denied")).status_code == 403
-            emit.assert_not_awaited()
+            emit.assert_not_called()
 
             response = await upload(b"removed-original")
             assert response.status_code == 201
@@ -100,7 +100,7 @@ async def test_immich_uploads_use_ordinary_creation_and_deduplication(
             response = await upload(b"removed-original")
             assert response.status_code == 200
             assert response.json() == {"id": str(asset_id), "status": "duplicate"}
-            emit.assert_awaited_once()
+            emit.assert_called_once()
 
     assert get_streaming.call_count == (0 if threshold else 3)
     assert len(uploads) == (4 if threshold else 3)

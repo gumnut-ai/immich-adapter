@@ -1,5 +1,6 @@
 """Tests for cdn_client.py CDN streaming helper."""
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -7,7 +8,11 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from routers.utils.cdn_client import iter_cdn_response_bytes, stream_from_cdn
+from routers.utils.cdn_client import (
+    iter_cdn_response_bytes,
+    probe_cdn_image,
+    stream_from_cdn,
+)
 
 
 @pytest.fixture
@@ -357,3 +362,37 @@ class TestStreamFromCdn:
             await stream_from_cdn("https://cdn.example.com/asset.jpg", "image/jpeg")
 
         assert exc_info.value.status_code == 502
+
+
+class TestProbeCdnImage:
+    """Checking whether the CDN can serve an image."""
+
+    @staticmethod
+    async def _probe(handler) -> int | None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with patch(
+                "routers.utils.cdn_client.get_cdn_http_client",
+                AsyncMock(return_value=client),
+            ):
+                return await probe_cdn_image("https://cdn.example.com/a.webp")
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("status", [200, 403, 404, 502])
+    async def test_returns_the_status(self, status):
+        assert await self._probe(lambda _: httpx.Response(status)) == status
+
+    @pytest.mark.anyio
+    async def test_connection_error_is_no_answer(self):
+        def fail(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+        assert await self._probe(fail) is None
+
+    @pytest.mark.anyio
+    async def test_slow_answer_is_no_answer(self):
+        async def hang(request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(60)
+            return httpx.Response(200)
+
+        with patch("routers.utils.cdn_client._PROBE_TIMEOUT_SECONDS", 0.01):
+            assert await self._probe(hang) is None

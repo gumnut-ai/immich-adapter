@@ -251,7 +251,7 @@ Asset converters translate Gumnut metadata, timestamps, checksums, media variant
 - Immich's local datetime transport can carry local wall-clock components with a fictitious UTC marker;
 - outgoing checksums are base64 SHA-1 even though stronger hashes exist internally;
 - thumbnail selection depends on the requested/display aspect ratio;
-- video upload events may wait for a renderable derived image.
+- upload events wait, within a limit, for a thumbnail that can be loaded.
 
 The canonical rules and source anchors are in [Asset and Media Handling](../references/asset-and-media-handling.md).
 

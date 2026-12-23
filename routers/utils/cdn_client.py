@@ -61,6 +61,29 @@ async def close_cdn_http_client() -> None:
         _cdn_http_client = None
 
 
+# Longer than a healthy render, short enough that a hung check frees its slot.
+_PROBE_TIMEOUT_SECONDS = 10.0
+
+
+async def probe_cdn_image(cdn_url: str) -> int | None:
+    """Return the status the CDN answers for an image, or None if it doesn't.
+
+    Reads and drops the body, so the connection is reused and the CDN has the
+    image cached for the client that asks next.
+    """
+    client = await get_cdn_http_client()
+    try:
+        async with (
+            asyncio.timeout(_PROBE_TIMEOUT_SECONDS),
+            client.stream("GET", cdn_url) as response,
+        ):
+            async for _ in response.aiter_bytes():
+                pass
+            return response.status_code
+    except httpx.HTTPError, TimeoutError:
+        return None
+
+
 DEFAULT_FORWARDED_HEADERS = (
     "content-length",
     "etag",
