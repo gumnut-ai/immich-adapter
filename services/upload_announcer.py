@@ -4,7 +4,8 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any, Literal, NamedTuple
 
 from routers.utils.cdn_client import probe_cdn_image
@@ -53,6 +54,7 @@ class UploadAnnouncer:
         # asyncio keeps only weak references to tasks.
         self._tasks: set[asyncio.Task[object]] = set()
         self._stopping = False
+        self._uploads_running = 0
 
     def announce_now(self, emit: Emit) -> None:
         """Run ``emit`` in the background."""
@@ -88,6 +90,20 @@ class UploadAnnouncer:
             self._record("shutdown", time.monotonic() - waiting.started)
             self.announce_now(waiting.emit)
         await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    @contextmanager
+    def upload_running(self) -> Iterator[None]:
+        """Mark an upload request, for ``wait_for_uploads``."""
+        self._uploads_running += 1
+        try:
+            yield
+        finally:
+            self._uploads_running -= 1
+
+    async def wait_for_uploads(self) -> None:
+        """Return once no upload is running and every announcement was sent."""
+        while self._uploads_running or self._tasks:
+            await asyncio.sleep(0.1)
 
     async def _wait_then_announce(self, asset_id: str, url: str) -> None:
         outcome: Outcome

@@ -95,6 +95,9 @@ def _warn_on_web_bundle_drift() -> None:
 # Bounds how long announcing can hold up a stop. Sending 1,000 events takes under
 # a second.
 _ANNOUNCE_BEFORE_STOP_SECONDS = 2.0
+# How long uploads that are still running keep the WebSockets open, so they can
+# be announced too. Hosts commonly kill the process within this time anyway.
+_UPLOADS_BEFORE_STOP_SECONDS = 30.0
 
 
 def _announce_waiting_uploads_on_sigterm() -> None:
@@ -102,6 +105,7 @@ def _announce_waiting_uploads_on_sigterm() -> None:
 
     Uvicorn closes every WebSocket before it runs the lifespan shutdown, which
     is too late to tell anyone. So this runs first, then uvicorn's own handler.
+    Requests are served as usual until then.
     """
     if threading.current_thread() is not threading.main_thread():
         return
@@ -112,13 +116,16 @@ def _announce_waiting_uploads_on_sigterm() -> None:
     tasks: set[asyncio.Task[None]] = set()
 
     async def announce_then_stop(signum: int) -> None:
+        announcer = get_upload_announcer()
         try:
             async with asyncio.timeout(_ANNOUNCE_BEFORE_STOP_SECONDS):
-                await get_upload_announcer().close()
-                # Lets the sockets send what was just queued.
-                await asyncio.sleep(0.1)
+                await announcer.close()
+            async with asyncio.timeout(_UPLOADS_BEFORE_STOP_SECONDS):
+                await announcer.wait_for_uploads()
+            # Lets the sockets send what was just queued.
+            await asyncio.sleep(0.1)
         except TimeoutError:
-            logger.warning("Stopped before every waiting upload was announced")
+            logger.warning("Stopping before every upload was announced")
         finally:
             stop_server(signum, None)
 

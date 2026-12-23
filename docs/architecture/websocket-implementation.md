@@ -114,10 +114,11 @@ A user with no connected sockets is a successful no-op. Payload construction err
 ### Uploads waiting at shutdown
 
 `on_upload_success` events that wait for a thumbnail are held in process memory
-only. On SIGTERM the adapter sends them, within a short limit, before it lets
-Uvicorn stop, because Uvicorn closes every socket before the application's
-shutdown code runs. A thumbnail announced this way may show as broken in Immich
-web until a reload.
+only. Uvicorn closes every socket before the application's shutdown code runs,
+so on SIGTERM the adapter first sends the waiting events. It then keeps the
+sockets open, within a limit, until the uploads still running are announced too.
+Only then does it let Uvicorn stop. A thumbnail announced this way may show as
+broken in Immich web until a reload.
 
 A crash, a kill, or a web client that is disconnected at that moment loses the
 event. The upload itself is safe, and web shows it after a reload.

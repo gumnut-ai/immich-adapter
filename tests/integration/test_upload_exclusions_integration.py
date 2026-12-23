@@ -18,6 +18,7 @@ from routers.utils.gumnut_client import (
     get_current_library_id,
 )
 from routers.utils.gumnut_id_conversion import uuid_to_gumnut_asset_id
+from services.upload_announcer import get_upload_announcer
 from tests.conftest import MOBILE_UPLOAD_FIELDS
 
 
@@ -30,12 +31,14 @@ async def test_immich_uploads_use_ordinary_creation_and_deduplication(
     original = {"id": uuid_to_gumnut_asset_id(asset_id)}
     uploaded = False
     uploads: list[httpx.Request] = []
+    running: list[int] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
         nonlocal uploaded
         if request.method == "GET":  # Streaming fetches metadata after creation.
             return httpx.Response(200, json=original)
         uploads.append(request)
+        running.append(get_upload_announcer()._uploads_running)
         if threshold and len(uploads) == 2:
             # A transient failure exercises the buffered SDK's own retry.
             return httpx.Response(503, headers={"retry-after-ms": "1"})
@@ -104,6 +107,8 @@ async def test_immich_uploads_use_ordinary_creation_and_deduplication(
 
     assert get_streaming.call_count == (0 if threshold else 3)
     assert len(uploads) == (4 if threshold else 3)
+    assert set(running) == {1}
+    assert get_upload_announcer()._uploads_running == 0
     for request in uploads:
         assert request.url.path == "/api/assets"
         assert "respect_exclusions" not in request.url.params

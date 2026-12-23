@@ -1,11 +1,12 @@
 """When uploads are announced to connected clients, and that each one is once."""
 
 import asyncio
+import inspect
 import os
 import signal
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from itertools import pairwise
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -197,39 +198,75 @@ async def test_closing_announces_every_waiting_upload_once(announcer, monkeypatc
     late.assert_awaited_once()
 
 
-async def test_sigterm_announces_before_the_server_stops(monkeypatch):
+@pytest.fixture
+def order(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """What happened, in order. Records "stopped" when uvicorn's handler runs."""
     _probe(monkeypatch, 404)
+    for name in vars(main):
+        if name == "check_redis_connection" or (
+            name.startswith("close_") and name != "close_upload_announcer"
+        ):
+            is_async = inspect.iscoroutinefunction(getattr(main, name))
+            monkeypatch.setattr(main, name, AsyncMock() if is_async else Mock())
     order: list[str] = []
-    stopped = asyncio.Event()
+    original = signal.signal(signal.SIGTERM, lambda *_: order.append("stopped"))
+    yield order
+    signal.signal(signal.SIGTERM, original)
 
-    async def emit() -> None:
+
+async def _sigterm_and_wait(order: list[str]) -> None:
+    os.kill(os.getpid(), signal.SIGTERM)
+    async with asyncio.timeout(5):
+        while "stopped" not in order:
+            await asyncio.sleep(0.01)
+
+
+async def test_sigterm_announces_before_the_server_stops(order):
+    async def announce() -> None:
         order.append("announced")
 
-    def stop_server(*_: object) -> None:
-        order.append("server stopped")
-        stopped.set()
-
-    original = signal.signal(signal.SIGTERM, stop_server)
-    try:
-        main._announce_waiting_uploads_on_sigterm()
-        get_upload_announcer().announce_when_ready("asset_1", URL, emit)
-        os.kill(os.getpid(), signal.SIGTERM)
-        async with asyncio.timeout(5):
-            await stopped.wait()
-    finally:
-        signal.signal(signal.SIGTERM, original)
-    assert order == ["announced", "server stopped"]
+    async with main.lifespan(main.app):
+        get_upload_announcer().announce_when_ready("asset_1", URL, announce)
+        await _sigterm_and_wait(order)
+    assert order == ["announced", "stopped"]
 
 
-async def test_sigterm_stops_the_server_when_announcing_hangs(monkeypatch):
+async def test_shutdown_without_a_signal_announces_waiting_uploads(order):
+    announce = AsyncMock()
+    async with main.lifespan(main.app):
+        get_upload_announcer().announce_when_ready("asset_1", URL, announce)
+    announce.assert_awaited_once()
+
+
+async def test_sigterm_waits_to_announce_a_running_upload(order):
+    async def announce() -> None:
+        await asyncio.sleep(0.3)
+        order.append("announced")
+
+    async def upload() -> None:
+        with get_upload_announcer().upload_running():
+            await asyncio.sleep(0.3)
+            get_upload_announcer().announce_when_ready("asset_1", URL, announce)
+
+    main._announce_waiting_uploads_on_sigterm()
+    uploading = asyncio.create_task(upload())
+    await asyncio.sleep(0)
+    await _sigterm_and_wait(order)
+    await uploading
+    assert order == ["announced", "stopped"]
+
+
+async def test_sigterm_stops_the_server_when_an_upload_does_not_finish(
+    order, monkeypatch
+):
+    monkeypatch.setattr(main, "_UPLOADS_BEFORE_STOP_SECONDS", 0.01)
+    main._announce_waiting_uploads_on_sigterm()
+    with get_upload_announcer().upload_running():
+        await _sigterm_and_wait(order)
+
+
+async def test_sigterm_stops_the_server_when_announcing_hangs(order, monkeypatch):
     monkeypatch.setattr(main, "_ANNOUNCE_BEFORE_STOP_SECONDS", 0.01)
-    stopped = asyncio.Event()
-    original = signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    try:
-        main._announce_waiting_uploads_on_sigterm()
-        get_upload_announcer().announce_now(asyncio.Event().wait)
-        os.kill(os.getpid(), signal.SIGTERM)
-        async with asyncio.timeout(5):
-            await stopped.wait()
-    finally:
-        signal.signal(signal.SIGTERM, original)
+    main._announce_waiting_uploads_on_sigterm()
+    get_upload_announcer().announce_now(asyncio.Event().wait)
+    await _sigterm_and_wait(order)

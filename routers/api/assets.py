@@ -1,7 +1,7 @@
 import asyncio
 import base64
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -569,9 +569,16 @@ def _schedule_upload_events(
         )
 
 
+async def _mark_upload_running() -> AsyncIterator[None]:
+    """Lets a stop wait for this upload, so it is still announced."""
+    with get_upload_announcer().upload_running():
+        yield
+
+
 @router.post(
     "",
     status_code=201,
+    dependencies=[Depends(_mark_upload_running)],
     response_model=AssetMediaResponseDto,
     openapi_extra={
         "requestBody": {
