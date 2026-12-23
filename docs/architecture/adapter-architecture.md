@@ -1,6 +1,6 @@
 ---
 title: "Immich Adapter Architecture"
-last-updated: 2026-12-18
+last-updated: 2026-12-22
 ---
 
 # Immich Adapter Architecture
