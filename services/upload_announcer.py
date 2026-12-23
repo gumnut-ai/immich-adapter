@@ -18,7 +18,7 @@ type Emit = Callable[[], Work]
 
 # The limits come from 60 days of production uploads made through this adapter.
 # Thumbnails that had to be generated took a median of 7 s (videos) and 11 s
-# (images), and at most about 250 s, in large imports.
+# (photos). 99% were ready within 255 s, and all of them within 300 s.
 MAX_WAIT_SECONDS = 300.0
 # Checks slow down from 1 s apart to 30 s apart: 17 in a full wait.
 _FIRST_DELAY_SECONDS = 1.0
