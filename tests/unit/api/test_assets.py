@@ -59,6 +59,7 @@ from routers.immich_models import (
     AssetVisibility,
     UpdateAssetDto,
 )
+from routers.utils.cdn_client import CDNAssetNotFound
 from routers.utils.current_user import get_current_user
 from routers.utils.gumnut_client import get_authenticated_gumnut_client
 from routers.utils.gumnut_id_conversion import (
@@ -66,9 +67,11 @@ from routers.utils.gumnut_id_conversion import (
     safe_uuid_from_stack_id,
     uuid_to_gumnut_asset_id,
 )
+from services.upload_announcer import close_upload_announcer, get_upload_announcer
 from services.websockets import WebSocketEvent
 from tests.conftest import (
     MockSyncCursorPage,
+    make_gumnut_asset,
     make_gumnut_stack_with_members,
     make_sdk_status_error,
 )
@@ -536,6 +539,7 @@ class TestUploadAsset:
         request = _make_mock_request()
         settings = _make_mock_settings()
 
+        mock_gumnut_asset.asset_urls = None
         with patch(
             "routers.api.assets.emit_user_event", new_callable=AsyncMock
         ) as mock_emit:
@@ -546,14 +550,13 @@ class TestUploadAsset:
                 settings=settings,
             )
 
-            assert mock_emit.call_count == 2
-            first_call = mock_emit.call_args_list[0]
-            assert first_call[0][0] == WebSocketEvent.UPLOAD_SUCCESS
-            assert first_call[0][1] == mock_current_user.id
+            await close_upload_announcer()
 
-            second_call = mock_emit.call_args_list[1]
-            assert second_call[0][0] == WebSocketEvent.ASSET_UPLOAD_READY_V1
-            assert second_call[0][1] == mock_current_user.id
+            assert mock_emit.call_count == 2
+            assert {call.args[:2] for call in mock_emit.call_args_list} == {
+                (WebSocketEvent.UPLOAD_SUCCESS, mock_current_user.id),
+                (WebSocketEvent.ASSET_UPLOAD_READY_V1, mock_current_user.id),
+            }
 
     @pytest.mark.anyio
     async def test_upload_live_photo_mov_is_dropped(self, mock_current_user):
@@ -649,12 +652,10 @@ class TestUploadAsset:
         request = _make_mock_request(mock_file=mock_file)
         settings = _make_mock_settings()
 
-        from routers.api.assets import _pending_emit_tasks
-
+        mock_gumnut_asset.asset_urls = None
         with (
             patch("routers.api.assets.is_live_photo_video", return_value=False),
             patch("routers.api.assets.emit_user_event", new_callable=AsyncMock),
-            patch("routers.api.assets._VIDEO_EMIT_DELAY_SECONDS", 0.0),
         ):
             result = await upload_asset(
                 request=request,
@@ -668,110 +669,65 @@ class TestUploadAsset:
             assert result.status == AssetMediaStatus.created
             mock_client.assets.with_raw_response.create.assert_called_once()
 
-            # Drain the deferred-emit task spawned for the video upload so it
-            # completes inside the patched-mocks scope.
-            if _pending_emit_tasks:
-                await asyncio.gather(*list(_pending_emit_tasks))
+            await close_upload_announcer()
 
     @pytest.mark.anyio
-    async def test_video_upload_defers_websocket_events(
-        self, sample_uuid, mock_current_user
+    @pytest.mark.parametrize(
+        "mime_type,checked",
+        [("image/heic", "thumbnail"), ("video/mp4", "thumbnail_image")],
+    )
+    async def test_only_the_web_event_waits_for_the_thumbnail(
+        self, mock_current_user, mime_type, checked
     ):
-        """Video uploads defer WebSocket emission until after the configured delay."""
-        mock_gumnut_asset = Mock()
-        mock_gumnut_asset.id = uuid_to_gumnut_asset_id(sample_uuid)
-        mock_gumnut_asset.file_data.checksum = "abc123"
-        mock_gumnut_asset.file_data.checksum_sha1 = "PaDX6+c+Lhjpm5/ciXUROL1ryaU="
-        mock_gumnut_asset.thumbhash = None
-        mock_gumnut_asset.original_file_name = "video.mp4"
-        mock_gumnut_asset.created_at = datetime.now(UTC)
-        mock_gumnut_asset.updated_at = datetime.now(UTC)
-        mock_gumnut_asset.local_datetime = mock_gumnut_asset.created_at
-        mock_gumnut_asset.file_data.file_created_at = mock_gumnut_asset.created_at
-        mock_gumnut_asset.file_data.file_modified_at = mock_gumnut_asset.updated_at
-        mock_gumnut_asset.mime_type = "video/mp4"
-        mock_gumnut_asset.width = 1920
-        mock_gumnut_asset.height = 1080
-        mock_gumnut_asset.duration = None
-        mock_gumnut_asset.file_data.file_size_bytes = 10240
-        mock_gumnut_asset.metadata = None
-        mock_gumnut_asset.people = []
-        mock_gumnut_asset.trashed_at = None
-        mock_gumnut_asset.stack_id = None
-        mock_raw_response = Mock()
-        mock_raw_response.status_code = 201
-        mock_raw_response.parse = AsyncMock(return_value=mock_gumnut_asset)
-
+        asset = make_gumnut_asset()
+        asset.mime_type = mime_type
+        asset.asset_urls = {
+            rung: Mock(url=f"https://cdn.example.com/{rung}")
+            for rung in ["original", checked]
+        }
         mock_client = Mock()
         mock_client.assets.with_raw_response.create = AsyncMock(
-            return_value=mock_raw_response
+            return_value=Mock(status_code=201, parse=AsyncMock(return_value=asset))
         )
+        ready = asyncio.Event()
 
-        mock_file = Mock()
-        mock_file.filename = "video.mp4"
-        mock_file.content_type = "video/mp4"
-        mock_file.file = BytesIO(b"fake video data")
-        mock_file.seek = AsyncMock()
+        async def probe(url: str) -> int:
+            assert url == f"https://cdn.example.com/{checked}"
+            await ready.wait()
+            return 200
 
-        request = _make_mock_request(mock_file=mock_file)
-        settings = _make_mock_settings()
+        emitted = asyncio.Queue[WebSocketEvent]()
 
-        from routers.api.assets import _pending_emit_tasks
+        async def emit(event: WebSocketEvent, *_: Any) -> None:
+            emitted.put_nowait(event)
 
         with (
-            patch("routers.api.assets.is_live_photo_video", return_value=False),
-            patch(
-                "routers.api.assets.emit_user_event", new_callable=AsyncMock
-            ) as mock_emit,
-            patch("routers.api.assets._VIDEO_EMIT_DELAY_SECONDS", 0.0),
+            patch("services.upload_announcer.probe_cdn_image", probe),
+            patch("routers.api.assets.emit_user_event", emit),
         ):
-            await upload_asset(
-                request=request,
-                client=mock_client,
-                current_user=mock_current_user,
-                settings=settings,
-            )
+            async with asyncio.timeout(5):
+                result = await upload_asset(
+                    request=_make_mock_request(),
+                    client=mock_client,
+                    current_user=mock_current_user,
+                    settings=_make_mock_settings(),
+                )
+                assert isinstance(result, AssetMediaResponseDto)
+                assert await emitted.get() == WebSocketEvent.ASSET_UPLOAD_READY_V1
+                await asyncio.sleep(0.01)
+                assert emitted.empty()
 
-            # Emission is deferred — nothing fired before we yield to the loop.
-            assert mock_emit.call_count == 0
-            assert len(_pending_emit_tasks) == 1
-
-            await asyncio.gather(*list(_pending_emit_tasks))
-
-            assert mock_emit.call_count == 2
-            first_call = mock_emit.call_args_list[0]
-            assert first_call[0][0] == WebSocketEvent.UPLOAD_SUCCESS
-            assert first_call[0][1] == mock_current_user.id
-
-            second_call = mock_emit.call_args_list[1]
-            assert second_call[0][0] == WebSocketEvent.ASSET_UPLOAD_READY_V1
-            assert second_call[0][1] == mock_current_user.id
-
-            # done_callback drops the completed task from the strong-ref set.
-            assert len(_pending_emit_tasks) == 0
+                ready.set()
+                assert await emitted.get() == WebSocketEvent.UPLOAD_SUCCESS
 
     @pytest.mark.anyio
     async def test_upload_asset_websocket_error_does_not_fail_upload(
         self, sample_uuid, mock_current_user
     ):
         """Test that WebSocket emission errors don't fail the upload."""
-        mock_gumnut_asset = Mock()
-        mock_gumnut_asset.id = uuid_to_gumnut_asset_id(sample_uuid)
-        mock_gumnut_asset.file_data.checksum = "abc123"
-        mock_gumnut_asset.file_data.checksum_sha1 = "PaDX6+c+Lhjpm5/ciXUROL1ryaU="
-        mock_gumnut_asset.thumbhash = None
-        mock_gumnut_asset.original_file_name = "test.jpg"
-        mock_gumnut_asset.created_at = datetime.now(UTC)
-        mock_gumnut_asset.updated_at = datetime.now(UTC)
-        mock_gumnut_asset.mime_type = "image/jpeg"
-        mock_gumnut_asset.width = 1920
-        mock_gumnut_asset.height = 1080
-        mock_gumnut_asset.duration = None
-        mock_gumnut_asset.file_data.file_size_bytes = 1024
-        mock_gumnut_asset.metadata = None
-        mock_gumnut_asset.people = []
-        mock_gumnut_asset.trashed_at = None
-
+        mock_gumnut_asset = make_gumnut_asset(
+            asset_id=uuid_to_gumnut_asset_id(sample_uuid)
+        )
         mock_raw_response = Mock()
         mock_raw_response.status_code = 201
         mock_raw_response.parse = AsyncMock(return_value=mock_gumnut_asset)
@@ -784,11 +740,12 @@ class TestUploadAsset:
         request = _make_mock_request()
         settings = _make_mock_settings()
 
+        mock_gumnut_asset.asset_urls = None
         with patch(
             "routers.api.assets.emit_user_event",
             new_callable=AsyncMock,
             side_effect=SocketIOError("WebSocket error"),
-        ):
+        ) as mock_emit:
             result = await upload_asset(
                 request=request,
                 client=mock_client,
@@ -799,6 +756,30 @@ class TestUploadAsset:
             assert isinstance(result, AssetMediaResponseDto)
             assert result.id == sample_uuid
             assert result.status == AssetMediaStatus.created
+            await close_upload_announcer()
+            assert mock_emit.await_count == 2
+
+    @pytest.mark.anyio
+    async def test_upload_succeeds_when_scheduling_the_announcement_fails(
+        self, mock_current_user
+    ):
+        mock_client = Mock()
+        mock_client.assets.with_raw_response.create = AsyncMock(
+            return_value=Mock(
+                status_code=201, parse=AsyncMock(return_value=make_gumnut_asset())
+            )
+        )
+        with patch(
+            "routers.api.assets.get_upload_announcer", side_effect=RuntimeError
+        ) as announcer:
+            result = await upload_asset(
+                request=_make_mock_request(),
+                client=mock_client,
+                current_user=mock_current_user,
+                settings=_make_mock_settings(),
+            )
+        announcer.assert_called_once()
+        assert isinstance(result, AssetMediaResponseDto)
 
     @pytest.mark.anyio
     async def test_upload_strategy_selection_buffered(self, mock_current_user):
@@ -2507,6 +2488,30 @@ class TestDeleteAssets:
     """
 
     @pytest.mark.anyio
+    @pytest.mark.parametrize("force", [True, False])
+    async def test_deleted_asset_is_not_announced_afterward(self, force):
+        """A late upload event would put it back in the web timeline."""
+        asset_id = uuid4()
+        mock_client = Mock()
+        mock_client.assets.trash = AsyncMock(return_value=None)
+        mock_client.assets.delete_list = AsyncMock(return_value=None)
+        announce = AsyncMock()
+        with (
+            patch("services.upload_announcer.probe_cdn_image", return_value=404),
+            patch("routers.api.assets.emit_user_event", new_callable=AsyncMock),
+        ):
+            get_upload_announcer().announce_when_ready(
+                uuid_to_gumnut_asset_id(asset_id), "https://cdn.example.com/t", announce
+            )
+            await delete_assets(
+                AssetBulkDeleteDto(ids=[asset_id], force=force),
+                client=mock_client,
+                current_user_id=uuid4(),
+            )
+            await close_upload_announcer()
+        announce.assert_not_called()
+
+    @pytest.mark.anyio
     async def test_delete_assets_force_false_calls_trash_endpoint(self):
         """force=False routes to the bulk trash method with the full id list."""
         mock_client = Mock()
@@ -3087,13 +3092,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/thumb.webp",
             "image/webp",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3161,13 +3159,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/full.webp",
             "image/webp",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3247,13 +3238,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             f"https://cdn.example.com/{expected_key}.webp",
             "image/webp",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3329,13 +3313,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/small.jpg",
             "image/jpeg",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3380,13 +3357,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/small_image.jpg",
             "image/jpeg",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3481,13 +3451,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/thumb.webp",
             "image/webp",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
     @pytest.mark.anyio
@@ -3524,13 +3487,6 @@ class TestViewAsset:
         mock_cdn.assert_called_once_with(
             "https://cdn.example.com/preview.jpg",
             "image/jpeg",
-            range_header=None,
-            forwarded_headers=(
-                "content-length",
-                "etag",
-                "last-modified",
-                "cache-control",
-            ),
         )
 
 
@@ -3572,6 +3528,84 @@ def _make_mock_version(
         version_urls[rung] = variant
     version.version_urls = version_urls
     return version
+
+
+_NEW_THUMBNAIL = {
+    "thumbnail": {"url": "https://cdn.example.com/t.webp", "mimetype": "image/webp"}
+}
+
+
+class TestViewAssetWaitsForNewThumbnail:
+    """A new upload's thumbnail gets a short wait; every other 404 stays fast."""
+
+    async def _view(self, asset_id, asset, answers) -> tuple[Any, list[float]]:
+        """Return the route's result (or error) and the waits it made."""
+        client = Mock()
+        client.assets.retrieve = AsyncMock(return_value=asset)
+        sleep = AsyncMock()
+        with (
+            patch("routers.api.assets.stream_from_cdn", AsyncMock(side_effect=answers)),
+            patch("routers.api.assets.asyncio.sleep", sleep),
+        ):
+            try:
+                result = await view_asset(asset_id, edited=True, client=client)
+            except HTTPException as exc:
+                result = exc
+        return result, [call.args[0] for call in sleep.await_args_list]
+
+    @staticmethod
+    def _asset(age: timedelta) -> Mock:
+        asset = _make_mock_asset_with_urls(_NEW_THUMBNAIL)
+        asset.created_at = datetime.now(UTC) - age
+        return asset
+
+    @pytest.mark.anyio
+    async def test_serves_thumbnail_that_becomes_ready(self, sample_uuid):
+        ready = Mock()
+        result, waits = await self._view(
+            sample_uuid,
+            self._asset(timedelta(seconds=5)),
+            [CDNAssetNotFound(404), CDNAssetNotFound(404), ready],
+        )
+        assert result is ready
+        assert waits == [0.5, 1.0]
+
+    @pytest.mark.anyio
+    async def test_gives_the_same_404_after_three_seconds(self, sample_uuid):
+        result, waits = await self._view(
+            sample_uuid,
+            self._asset(timedelta(seconds=5)),
+            [CDNAssetNotFound(404) for _ in range(4)],
+        )
+        assert isinstance(result, CDNAssetNotFound)
+        assert (result.status_code, result.detail) == (404, "Asset not found")
+        assert sum(waits) == 3.0
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "age,answer",
+        [
+            (timedelta(minutes=6), CDNAssetNotFound(404)),
+            (timedelta(seconds=5), CDNAssetNotFound(403)),
+            (timedelta(seconds=5), HTTPException(502)),
+        ],
+        ids=["old-asset", "forbidden", "cdn-error"],
+    )
+    async def test_other_failures_do_not_wait(self, sample_uuid, age, answer):
+        result, waits = await self._view(sample_uuid, self._asset(age), [answer])
+        assert result is answer
+        assert waits == []
+
+    @pytest.mark.anyio
+    async def test_does_not_wait_when_all_slots_are_taken(self, sample_uuid):
+        with patch("routers.api.assets._thumbnail_wait_slots", asyncio.Semaphore(0)):
+            result, waits = await self._view(
+                sample_uuid,
+                self._asset(timedelta(seconds=5)),
+                [CDNAssetNotFound(404)],
+            )
+        assert isinstance(result, CDNAssetNotFound)
+        assert waits == []
 
 
 class TestViewAssetEditBase:

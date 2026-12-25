@@ -1,6 +1,10 @@
+import asyncio
 import logging
+import signal
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import FrameType
 
 from fastapi import FastAPI
 
@@ -52,6 +56,7 @@ from routers.utils.spa_static_files import SPAStaticFiles
 from services import websockets
 from services.streaming_upload import close_streaming_http_client
 from services.thumbnail_cache import close_thumbnail_cache
+from services.upload_announcer import close_upload_announcer, get_upload_announcer
 from services.video_cache import close_video_cache
 from utils.redis_client import check_redis_connection, close_redis_client
 
@@ -87,6 +92,51 @@ def _warn_on_web_bundle_drift() -> None:
         )
 
 
+# Bounds how long announcing can hold up a stop. Sending 1,000 events takes under
+# a second.
+_ANNOUNCE_BEFORE_STOP_SECONDS = 2.0
+# How long uploads that are still running keep the WebSockets open, so they can
+# be announced too. Hosts commonly kill the process within this time anyway.
+_UPLOADS_BEFORE_STOP_SECONDS = 30.0
+
+
+def _announce_waiting_uploads_on_sigterm() -> None:
+    """Announce waiting uploads when the process is asked to stop.
+
+    Uvicorn closes every WebSocket before it runs the lifespan shutdown, which
+    is too late to tell anyone. So this runs first, then uvicorn's own handler.
+    Requests are served as usual until then.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    stop_server = signal.getsignal(signal.SIGTERM)
+    if not callable(stop_server):
+        return
+    loop = asyncio.get_running_loop()
+    tasks: set[asyncio.Task[None]] = set()
+
+    async def announce_then_stop(signum: int) -> None:
+        announcer = get_upload_announcer()
+        try:
+            async with asyncio.timeout(_ANNOUNCE_BEFORE_STOP_SECONDS):
+                await announcer.close()
+            async with asyncio.timeout(_UPLOADS_BEFORE_STOP_SECONDS):
+                await announcer.wait_for_uploads()
+            # Lets the sockets send what was just queued.
+            await asyncio.sleep(0.1)
+        except TimeoutError:
+            logger.warning("Stopping before every upload was announced")
+        finally:
+            stop_server(signum, None)
+
+    def handle_sigterm(signum: int, _frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(
+            lambda: tasks.add(loop.create_task(announce_then_stop(signum)))
+        )
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
@@ -104,8 +154,10 @@ async def lifespan(app: FastAPI):
         )
 
     _warn_on_web_bundle_drift()
+    _announce_waiting_uploads_on_sigterm()
 
     yield
+    await close_upload_announcer()
     await close_thumbnail_cache()
     await close_video_cache()
     # Ensure singleton HTTP clients are closed on shutdown
