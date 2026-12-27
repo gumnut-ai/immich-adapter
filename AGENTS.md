@@ -1,12 +1,17 @@
-# Important
+# Immich Adapter
 
-Before starting work, read `README.md` for project setup and consult the Documentation Map below for relevant docs.
+This public repository implements Immich-compatible endpoints backed by the
+Gumnut API. Explain contracts and rationale in the code, docs, commits and
+PR bodies so readers can follow them without private links or ticket IDs.
+Use the public name **Gumnut API** (`api.gumnut.ai`) throughout.
 
-**This repo is public, so everything committed here has to stand on its own.** A reader who can't open a Gumnut ticket or a private sibling repo (`gumnut-ai/photos`, `gumnut-ai/gumnut-dev-setup`) still needs the full picture from code, docs, commit messages, and PR bodies. That's not because those things are secret — they aren't — but because a pointer nobody can follow carries no information. So put the context in the repo: write the rationale instead of citing a tracker ID, describe the contract instead of citing a private file path, and call the backend by its public name — **the Gumnut API** (`api.gumnut.ai`) — never the internal `photos-api`. The consolidated convention, with examples, is in `docs/references/project-conventions.md` § Project Conventions.
+Replace personal data in captured examples, including restored material,
+using `Example User`, `user@example.com` and addresses in `192.0.2.0/24`
+for names, emails and LAN IPs. Keep only necessary technical details such
+as checksums, timestamps and wire formats.
 
-Concrete violations that have actually shipped: cross-link lines like `Cross-link: gumnut-ai/photos#NNN` in a PR description (the PR number resolves to a 404 for outsiders) and "see `photos-api/services/...`" file-path references. When a Linear issue or design doc that lives in a private repo asks you to "cross-link the photos-api PR," do not copy that framing verbatim — describe what the other repo's change does instead.
-
-Separately — and this one *is* about confidentiality — captured example data in committed docs (sync payloads, request/response logs, packet traces) must use placeholder PII — replace real names, emails, and LAN IPs with `Example User` / `user@example.com` / `192.0.2.x`, keeping only the technical fields the example actually teaches (UUIDs, checksums, timestamps, wire shapes). Real personal data in a public repo is exposure regardless of how it got there; pruning/restoring such a doc is the moment to redact, not to faithfully preserve the capture.
+See [Project Conventions](docs/references/project-conventions.md) for local
+setup and public wording examples. Use the Documentation Map for task-specific guidance.
 
 # uv setup for agents
 
@@ -69,7 +74,7 @@ The sections below follow that order, with design docs split by their `status:` 
 
 | Topic | Document | Consult when... |
 |-------|----------|-----------------|
-| Project conventions | `docs/references/project-conventions.md` | Python style, repository organization, public-repository wording, and pull requests |
+| Project conventions | `docs/references/project-conventions.md` | Local setup, Python style, repository organization, public-repository wording, and pull requests |
 | Agent workflow design | `docs/references/agent-workflows.md` | Authoring or reviewing agent workflows, daemon policies, and supporting scripts — judgment, safeguards, validation, and test coverage |
 | Routes and compatibility index | `docs/references/routes-dtos-and-upstream-compatibility.md` | Following an older route, DTO, or compatibility section citation |
 | Route and DTO contracts | `docs/references/route-and-dto-contracts.md` | Error envelopes, middleware state transfer, parameter declarations, explicit nulls, mobile parsing, and web local-wall-clock query values |
