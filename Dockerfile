@@ -106,11 +106,13 @@ ENV LOG_LEVEL=info
 
 # Run the application with optimized uvicorn settings
 # Render sets PORT environment variable automatically (typically 10000)
-# Using exec form with shell for proper signal handling and variable substitution
+# The shell only expands the variables. `exec` then replaces it with uvicorn, so
+# uvicorn is process 1 and gets the SIGTERM that asks the container to stop.
+# Without `exec` the shell keeps the signal, and uvicorn is killed with no warning.
 # `--ws websockets-sansio` selects the modern websockets impl; default `auto`
 # routes through the deprecated legacy module which leaks shielded-future
 # exceptions on peer close. See docs/references/uvicorn-settings.md.
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080} --log-level ${LOG_LEVEL} \
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080} --log-level ${LOG_LEVEL} \
   --ws websockets-sansio \
   --timeout-graceful-shutdown 60 \
   --timeout-keep-alive ${TIMEOUT_KEEP_ALIVE:-75} \

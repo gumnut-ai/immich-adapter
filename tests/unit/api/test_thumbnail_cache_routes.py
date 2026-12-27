@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from routers.api.assets import view_asset
 from routers.immich_models import AssetMediaSize
+from routers.utils.cdn_client import CDNAssetNotFound
 from routers.utils.thumbnail_cache import ThumbnailCacheContext
 from services.thumbnail_cache import ThumbnailCache
 from tests.conftest import make_gumnut_asset, make_sdk_status_error
@@ -179,6 +180,34 @@ async def test_cached_cdn_404_reauthorizes_once_and_upstream_error_propagates(ca
                 },
             ),
         ]
+    await cache.close()
+
+
+@pytest.mark.anyio
+async def test_new_thumbnail_wait_applies_to_misses_and_refetched_hits(cache):
+    client = Mock()
+    client.assets.retrieve = AsyncMock(return_value=asset())
+    not_ready, ready = CDNAssetNotFound(404), Mock()
+    id = uuid4()
+    with (
+        patch("routers.api.assets.get_thumbnail_cache", return_value=cache),
+        patch("routers.api.assets.stream_from_cdn", new_callable=AsyncMock) as cdn,
+        patch("routers.api.assets.asyncio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        # A cached URL that stops working is looked up again before any wait.
+        for answers in [[not_ready, ready], [not_ready, not_ready, ready]]:
+            sleep.reset_mock()
+            cdn.side_effect = answers
+            result = await view_asset(
+                id,
+                size=AssetMediaSize.thumbnail,
+                edited=True,
+                client=client,
+                cache_context=ThumbnailCacheContext("scope", None),
+            )
+            assert result is ready
+            sleep.assert_awaited_once_with(0.5)
+        assert client.assets.retrieve.await_count == 2
     await cache.close()
 
 

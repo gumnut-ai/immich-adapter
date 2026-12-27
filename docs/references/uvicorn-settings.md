@@ -1,6 +1,6 @@
 ---
 title: "Uvicorn Runtime Settings"
-last-updated: 2026-10-05
+last-updated: 2026-12-22
 ---
 
 # Uvicorn Runtime Settings
@@ -19,6 +19,22 @@ This reference records why the adapter does not run Uvicorn with all defaults an
 - `README.md` shows a human-run production-style command.
 
 Read those files for mutable values. Keeping a second settings table here would let documentation drift from the image that Render actually runs.
+
+## Stopping
+
+The image command needs a shell to expand its variables and must start Uvicorn
+with `exec`. Otherwise the shell is process 1, SIGTERM never reaches Uvicorn,
+and the host kills it at the end of its stop delay. With `exec`:
+
+- Upload events that wait for a thumbnail are sent right away.
+- Running uploads can finish and be announced before the sockets close. See
+  [Uploads waiting at shutdown](../architecture/websocket-implementation.md#uploads-waiting-at-shutdown).
+- Uvicorn then stops accepting connections, lets running requests finish, and
+  exits. A stop with nothing running takes under a second.
+
+The host's stop delay still applies: anything running when it ends is cut off.
+Render waits 30 seconds by default and `docker stop` waits 10. The longer
+graceful-shutdown timeout in `Dockerfile` leaves that limit to the host.
 
 ## Render bind contract
 

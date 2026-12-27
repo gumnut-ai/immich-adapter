@@ -1,6 +1,6 @@
 ---
 title: "WebSocket Implementation"
-last-updated: 2026-11-14
+last-updated: 2026-12-22
 ---
 
 # WebSocket Implementation
@@ -105,11 +105,23 @@ sockets on the process that handled the request.
 
 ## Delivery and failure semantics
 
-Realtime emission is best-effort relative to the HTTP mutation: the emit helpers are awaited by their caller — at nearly all call sites this happens inside the request, so emission precedes the HTTP response, though the video-upload path deliberately defers it to a background task (see the event reference) — but `emit_user_event` and `emit_session_event` catch `SocketIOError`, log at warning with exception context, and return normally.
+Realtime emission is best-effort relative to the HTTP mutation: the emit helpers are awaited by their caller — at nearly all call sites this happens inside the request, so emission precedes the HTTP response, though uploads are announced from a background task (see the event reference) — but `emit_user_event` and `emit_session_event` catch `SocketIOError`, log at warning with exception context, and return normally.
 
 This boundary is load-bearing: a photo mutation that committed in the Gumnut API must not be reported as failed merely because a client disconnected during notification. Call sites must not add duplicate `try/except SocketIOError` wrappers.
 
 A user with no connected sockets is a successful no-op. Payload construction errors occur before transport emission and remain ordinary adapter failures; they are not swallowed by the transport boundary.
+
+### Uploads waiting at shutdown
+
+`on_upload_success` events that wait for a thumbnail are held in process memory
+only. Uvicorn closes every socket before the application's shutdown code runs,
+so on SIGTERM the adapter first sends the waiting events. It then keeps the
+sockets open, within a limit, until the uploads still running are announced too.
+Only then does it let Uvicorn stop. A thumbnail announced this way may show as
+broken in Immich web until a reload.
+
+A crash, a kill, or a web client that is disconnected at that moment loses the
+event. The upload itself is safe, and web shows it after a reload.
 
 ## Client convergence
 

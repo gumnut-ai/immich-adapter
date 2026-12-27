@@ -6,6 +6,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 import sentry_sdk
@@ -96,6 +97,8 @@ class ThumbnailVariant:
     url: str = field(repr=False)
     mimetype: str
     thumbhash: str | None = None
+    # When the asset was uploaded, where the API response says so.
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
