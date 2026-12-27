@@ -48,7 +48,7 @@ task requests the asset's thumbnail, and emits once the CDN serves it. The HTTP
 The wait exists because Immich web shows a thumbnail that failed to load as
 broken until the page is reloaded. Every upload is still announced once: when
 the thumbnail stays missing or its checks fail, the event goes out at a limit.
-`services/upload_announcer.py` owns the limits and the evidence for them, and
+`services/upload_announcer.py` owns the limits, and
 [Uploads waiting at shutdown](../architecture/websocket-implementation.md#uploads-waiting-at-shutdown)
 covers restarts.
 

@@ -17,9 +17,8 @@ type Outcome = Literal["ready", "timeout", "check_failed", "full", "shutdown"]
 type Work = Coroutine[Any, Any, object]
 type Emit = Callable[[], Work]
 
-# The limits come from 60 days of production uploads made through this adapter.
-# Thumbnails that had to be generated took a median of 7 s (videos) and 11 s
-# (photos). 99% were ready within 255 s, and all of them within 300 s.
+# Long enough for a thumbnail that is slow to generate, such as a video's. After
+# it, the upload is announced anyway.
 MAX_WAIT_SECONDS = 300.0
 # Checks slow down from 1 s apart to 30 s apart: 17 in a full wait.
 _FIRST_DELAY_SECONDS = 1.0
@@ -30,7 +29,7 @@ _MAX_DELAY_SECONDS = 30.0
 _MAX_FAILED_CHECKS = 3
 # Leaves most of the 100 CDN connections to clients.
 _MAX_CONCURRENT_CHECKS = 10
-# A fast import reaches about 3 uploads a second; over the full wait that is 900.
+# Bounds the memory a large import can hold. Uploads beyond it are announced at once.
 _MAX_PENDING = 1000
 
 
