@@ -1,6 +1,6 @@
 ---
 title: "WebSocket Implementation"
-last-updated: 2026-12-22
+last-updated: 2026-12-29
 ---
 
 # WebSocket Implementation
@@ -115,13 +115,14 @@ A user with no connected sockets is a successful no-op. Payload construction err
 
 `on_upload_success` events that wait for a thumbnail are held in process memory
 only. Uvicorn closes every socket before the application's shutdown code runs,
-so on SIGTERM the adapter first sends the waiting events. It then keeps the
-sockets open, within a limit, until the uploads still running are announced too.
-Only then does it let Uvicorn stop. A thumbnail announced this way may show as
-broken in Immich web until a reload.
+so on SIGTERM the adapter first tries to send the waiting events. If that wait
+completes, it keeps the sockets open while uploads still running finish
+announcing, subject to a second bounded wait. If either wait expires, it logs
+and lets Uvicorn stop; some upload events may not be delivered. A thumbnail
+announced this way may show as broken in Immich web until a reload.
 
-A crash, a kill, or a web client that is disconnected at that moment loses the
-event. The upload itself is safe, and web shows it after a reload.
+A crash, a forced kill, or a web client disconnected during shutdown can also
+miss the event. The upload itself is safe, and web shows it after a reload.
 
 ## Client convergence
 
