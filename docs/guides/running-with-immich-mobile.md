@@ -1,6 +1,6 @@
 ---
 title: "Running with Immich Mobile"
-last-updated: 2026-12-18
+last-updated: 2026-12-30
 ---
 
 # Running with Immich Mobile
@@ -41,10 +41,10 @@ ipconfig getifaddr en0
 hostname -I | awk '{print $1}'
 ```
 
-Generate the certificate (replace `192.168.1.100` with your IP):
+Generate the certificate (replace `192.0.2.100` with your IP):
 
 ```bash
-mkcert -key-file key.pem -cert-file cert.pem 192.168.1.100
+mkcert -key-file key.pem -cert-file cert.pem 192.0.2.100
 ```
 
 This creates `key.pem` and `cert.pem` in the current directory.
@@ -53,7 +53,7 @@ This creates `key.pem` and `cert.pem` in the current directory.
 
 ```bash
 uv run uvicorn main:app --reload --port 3001 \
-  --host 192.168.1.100 \
+  --host 192.0.2.100 \
   --ws websockets-sansio \
   --ssl-keyfile=key.pem \
   --ssl-certfile=cert.pem
@@ -61,7 +61,7 @@ uv run uvicorn main:app --reload --port 3001 \
 
 This uses `uvicorn` directly because the `fastapi` CLI doesn't expose SSL options. `--ws websockets-sansio` matches what production runs — see `docs/references/uvicorn-settings.md` § "WebSocket implementation" for why the default is wrong for our Socket.IO transport. `--host` is set to your machine's IP (the same one from step 2) because the default (`127.0.0.1`) only accepts connections from the local machine. Using the specific IP rather than `0.0.0.0` limits access to your LAN interface instead of exposing the server on all network interfaces.
 
-The server will now be available at `https://192.168.1.100:3001`.
+The server will now be available at `https://192.0.2.100:3001`.
 
 ## 4. Trust the local CA on your mobile device
 
@@ -99,7 +99,7 @@ another library also looks like a deletion to the original library’s sync
 session. Turning this on later may miss deletions already processed.
 
 1. Open the Immich app
-2. Set the server URL to `https://192.168.1.100:3001` (your machine's IP)
+2. Set the server URL to `https://192.0.2.100:3001` (your machine's IP)
 3. Log in — the app will redirect to Clerk for OAuth, then back to the app
 
 Before enabling backup, keep a separate copy of any irreplaceable originals.
