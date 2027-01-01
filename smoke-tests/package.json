@@ -5,7 +5,7 @@
   "packageManager": "bun@1.4.4",
   "scripts": {
     "check": "bun run typecheck && bun run test && bun run checkly:validate",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ./node_modules/typescript-native/bin/tsc --noEmit",
     "test": "bun test tests",
     "checkly:validate": "bun scripts/validate-checkly-project.ts",
     "checkly:test": "checkly test --config checkly.config.ts --no-record",
@@ -17,6 +17,7 @@
     "@playwright/test": "1.65.1",
     "@types/node": "24.13.3",
     "checkly": "8.23.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "typescript-native": "npm:typescript@7.1.2"
   }
 }
