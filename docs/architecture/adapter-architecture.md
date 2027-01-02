@@ -1,6 +1,6 @@
 ---
 title: "Immich Adapter Architecture"
-last-updated: 2026-12-22
+last-updated: 2027-01-02
 ---
 
 # Immich Adapter Architecture
@@ -251,7 +251,9 @@ Asset converters translate Gumnut metadata, timestamps, checksums, media variant
 - Immich's local datetime transport can carry local wall-clock components with a fictitious UTC marker;
 - outgoing checksums are base64 SHA-1 even though stronger hashes exist internally;
 - thumbnail selection depends on the requested/display aspect ratio;
-- upload events wait, within a limit, for a thumbnail that can be loaded.
+- the web `on_upload_success` event waits, within a limit, for its thumbnail
+  to become loadable; the mobile `AssetUploadReadyV1` event is scheduled
+  without waiting for a thumbnail.
 
 The canonical rules and source anchors are in [Asset and Media Handling](../references/asset-and-media-handling.md).
 
