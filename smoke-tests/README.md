@@ -15,6 +15,10 @@ bun run check
 credential-free Checkly parse/validation/bundle pass. It sends no production
 requests. Use the Bun version in `.bun-version`.
 
+`bun run typecheck` uses TypeScript 7.1.2 through the `typescript-native`
+package alias. Keep `typescript` at 5.9.3 while Checkly's project parser still
+loads the JavaScript compiler API.
+
 The [operator guide](../docs/guides/production-smoke-testing.md) owns credential
 custody, fixture selection, activation evidence, pause/resume, and incident
 handling. The deployment workflow is opt-in and the schedule defaults to
